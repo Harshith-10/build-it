@@ -25,171 +25,154 @@ export async function exportExamCdcReportPDF(data: ExamCdcReportData) {
   const marginR = 54;
   const contentWidth = pageWidth - marginL - marginR;
 
-  // 1. Header Banner
+  // 1. IARE Crest Logo (left side of header)
   try {
     const img = new Image();
     img.crossOrigin = "anonymous";
-    img.src = "/iare-header.jpg";
+    img.src = "/iare-shield-crest.png";
     await new Promise((resolve) => {
       img.onload = resolve;
-      img.onerror = resolve; // Continue even if banner fails
+      img.onerror = resolve; // Continue even if image load fails
     });
     if (img.complete && img.naturalWidth > 0) {
-      const bannerHeight = 55;
-      const bannerWidth = Math.min(460, contentWidth);
-      const startX = (pageWidth - bannerWidth) / 2;
-      doc.addImage(img, "JPEG", startX, 28, bannerWidth, bannerHeight);
+      doc.addImage(img, "PNG", 54, 30, 46, 52);
     }
   } catch (err) {
-    console.warn("Could not render header banner", err);
+    console.warn("Could not render crest logo", err);
   }
 
-  // 2. Titles
+  // 2. College Header text (centered)
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(16);
-  doc.setTextColor(200, 0, 0); // Official CDC red
-  doc.text("CAREER DEVELOPMENT CENTER", pageWidth / 2, 104, { align: "center" });
-
-  doc.setTextColor(0, 0, 0);
   doc.setFontSize(13);
-  doc.text(`${data.exam.title} Results`, pageWidth / 2, 122, {
+  doc.setTextColor(0, 0, 0);
+  doc.text("INSTITUTE OF AERONAUTICAL ENGINEERING", pageWidth / 2, 45, { align: "center" });
+
+  doc.setFontSize(9.5);
+  doc.text("(AUTONOMOUS)", pageWidth / 2, 58, { align: "center" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9);
+  doc.text("Dundigal - 500 043, Hyderabad", pageWidth / 2, 71, { align: "center" });
+
+  // 3. Official CDC Red Title
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(12);
+  doc.setTextColor(192, 0, 0);
+  doc.text("CAREER DEVELOPMENT CENTRE", pageWidth / 2, 94, { align: "center" });
+
+  // 4. Blue Exam Title
+  doc.setFontSize(11);
+  doc.setTextColor(43, 87, 154);
+  doc.text(data.exam.title.toUpperCase(), pageWidth / 2, 112, {
     align: "center",
     maxWidth: contentWidth,
   });
 
-  // 3. Date & Scope line
-  const stamp = new Date();
+  // 5. Date (Right-aligned, exam end date)
+  const rawDate = data.exam.endTime ? new Date(data.exam.endTime) : new Date();
+  const stamp = isNaN(rawDate.getTime()) ? new Date() : rawDate;
   const MONTHS = [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December"
   ];
   const dateStr = `${stamp.getDate()} ${MONTHS[stamp.getMonth()]}, ${stamp.getFullYear()}`;
 
-  doc.setFontSize(9);
   doc.setFont("helvetica", "normal");
-  doc.setTextColor(70, 70, 70);
-  doc.text(dateStr, pageWidth - marginR, 142, { align: "right" });
-
-  doc.setFont("helvetica", "italic");
-  const scopeLine = `Scope: ${data.scopeLabel} (${data.totalAppeared} Participated)`;
-  doc.text(scopeLine, marginL, 142);
+  doc.setFontSize(9.5);
   doc.setTextColor(0, 0, 0);
-  doc.setFont("helvetica", "normal");
+  doc.text(dateStr, pageWidth - marginR, 132, { align: "right" });
 
-  // 4. Branch Summary Table
-  const BAND_COLS = ["Excellence", "Elite", "Gold", "Silver"];
-  const branchRows: (string | number)[][] = data.branchSummary.map((b, i) => [
-    String(i + 1),
-    `${b.branchName} (${b.branchCode})`,
-    String(b.total),
-    String(b.excellence),
-    String(b.elite),
-    String(b.gold),
-    String(b.silver),
-  ]);
+  // 6. Left Column: Metadata Block
+  let leftY = 148;
+  const drawMeta = (key: string, val: string) => {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(0, 0, 0);
+    doc.text(key, marginL, leftY);
+    const keyWidth = doc.getTextWidth(key);
+    doc.setFont("helvetica", "normal");
+    doc.text(val, marginL + keyWidth, leftY);
+    leftY += 15;
+  };
 
-  // Total row
-  branchRows.push([
-    "",
-    "Total",
-    String(data.totals.total),
-    String(data.totals.excellence),
-    String(data.totals.elite),
-    String(data.totals.gold),
-    String(data.totals.silver),
-  ]);
+  drawMeta("Assessment Platform: ", "BuildIT");
+  drawMeta("Name of the Faculty: ", data.facultyName || "Faculty Incharge");
+  drawMeta("Batch: ", data.batch || data.scopeLabel || "Overall");
+  drawMeta("Topic: ", data.topic || data.exam.title);
 
-  autoTable(doc, {
-    head: [["S No.", "Branch", "Total Students Participated", ...BAND_COLS]],
-    body: branchRows,
-    startY: 152,
-    margin: { left: marginL, right: marginR },
-    styles: {
-      fontSize: 8.5,
-      cellPadding: 3.5,
-      lineColor: [0, 0, 0],
-      lineWidth: 0.5,
-      textColor: [0, 0, 0],
-    },
-    headStyles: {
-      fillColor: [15, 60, 126], // Official IARE Blue (#0f3c7e)
-      textColor: [255, 255, 255],
-      fontStyle: "bold",
-    },
-    bodyStyles: {
-      fillColor: false,
-    },
-    columnStyles: {
-      0: { halign: "center", cellWidth: 30 },
-      1: { cellWidth: 174 },
-      2: { halign: "center", cellWidth: 70 },
-      3: { halign: "center", cellWidth: 55 },
-      4: { halign: "center", cellWidth: 55 },
-      5: { halign: "center", cellWidth: 55 },
-      6: { halign: "center", cellWidth: 55 },
-    },
-    theme: "grid",
-  });
+  // 7. Right Column: Performance Band Criteria Legend (Pushed to the right under the date)
+  const rightX = 350;
+  let rightY = 148;
+  const drawLegend = (badge: string, color: [number, number, number], desc: string) => {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9);
+    doc.setTextColor(color[0], color[1], color[2]);
+    doc.text(badge, rightX, rightY);
+    const w = doc.getTextWidth(badge);
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(0, 0, 0);
+    doc.text(` – ${desc}`, rightX + w, rightY);
+    rightY += 14;
+  };
 
-  // 5. Band criteria legend
-  const lastTable = (doc as any).lastAutoTable;
-  let nextY = (lastTable ? lastTable.finalY : 280) + 16;
+  drawLegend("Excellence", [107, 33, 168], "100% cumulative score");
+  drawLegend("Elite", [30, 64, 175], "90% to below 100%");
+  drawLegend("Gold", [180, 83, 9], "80% to below 90%");
+  drawLegend("Silver", [100, 116, 139], "75% to below 80%");
 
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9);
-  doc.text("Performance Band Criteria:", marginL, nextY);
-  nextY += 12;
+  const startTableY = Math.max(leftY, rightY) + 8;
 
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(8.5);
-  const criteria = [
-    "• Excellence — 100% cumulative score",
-    "• Elite — 90% to below 100%",
-    "• Gold — 80% to below 90%",
-    "• Silver — 75% to below 80%",
-  ];
-  criteria.forEach((c) => {
-    doc.text(c, marginL + 8, nextY);
-    nextY += 11;
-  });
-
-  // 6. Ranked Student Table
+  // 8. Ranked Student Table (Starts higher up to maximize page space)
   const studentRows = data.students.map((s, i) => [
-    String(i + 1),
+    `${i + 1}.`,
     s.rollNumber.toUpperCase(),
-    s.name,
-    s.branch,
+    s.name.toUpperCase(),
     String(s.marks),
     s.badge,
   ]);
 
   autoTable(doc, {
-    head: [["S No.", "Roll No.", "Name", "Branch", "Marks", "Recognition"]],
+    head: [["S No.", "Roll No.", "Name of the Student", "Score", "Badge"]],
     body: studentRows,
-    startY: nextY + 8,
+    startY: startTableY,
     margin: { left: marginL, right: marginR },
     styles: {
-      fontSize: 8.5,
-      cellPadding: 4,
+      fontSize: 9,
+      cellPadding: 4.5,
       lineColor: [0, 0, 0],
       lineWidth: 0.5,
       textColor: [0, 0, 0],
     },
     headStyles: {
-      fillColor: [15, 60, 126], // Official IARE Blue (#0f3c7e)
-      textColor: [255, 255, 255],
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
       fontStyle: "bold",
+      halign: "center",
+      lineColor: [0, 0, 0],
+      lineWidth: 0.5,
     },
     bodyStyles: {
-      fillColor: false,
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      lineWidth: 0.5,
     },
     columnStyles: {
-      0: { halign: "center", cellWidth: 32 },
-      1: { cellWidth: 80, fontStyle: "bold" },
-      2: { cellWidth: 160 },
-      3: { cellWidth: 64, halign: "center" },
-      4: { cellWidth: 54, halign: "center", fontStyle: "bold" },
-      5: { cellWidth: 80, halign: "center" },
+      0: { halign: "center", cellWidth: 40 },
+      1: { halign: "center", cellWidth: 80 },
+      2: { halign: "left", cellWidth: 234 },
+      3: { halign: "center", cellWidth: 65 },
+      4: { halign: "center", cellWidth: 85 },
+    },
+    didParseCell: (hookData: any) => {
+      if (hookData.section === "body" && hookData.column.index === 4) {
+        hookData.cell.styles.fontStyle = "bold";
+        const badge = hookData.cell.raw;
+        if (badge === "Excellence") hookData.cell.styles.textColor = [107, 33, 168];
+        else if (badge === "Elite") hookData.cell.styles.textColor = [30, 64, 175];
+        else if (badge === "Gold") hookData.cell.styles.textColor = [180, 83, 9];
+        else if (badge === "Silver") hookData.cell.styles.textColor = [100, 116, 139];
+      }
     },
     theme: "grid",
     didDrawPage: (dataHook: any) => {
@@ -202,7 +185,7 @@ export async function exportExamCdcReportPDF(data: ExamCdcReportData) {
     },
   });
 
-  // Print signer title only at the end of the report
+  // 9. Signer Title at report end
   const studentTable = (doc as any).lastAutoTable;
   const finalY = studentTable ? studentTable.finalY : pageHeight - 50;
   if (finalY + 36 > pageHeight - 24) {

@@ -2723,6 +2723,9 @@ export type ExamCdcReportData = {
   };
   role: "admin" | "faculty";
   scopeLabel: string;
+  facultyName: string;
+  topic: string;
+  batch: string;
   totalAppeared: number;
   branchSummary: {
     branchCode: string;
@@ -2773,6 +2776,7 @@ export async function getExamCdcReportData(examId: string): Promise<{
 
     let studentIdsFilter: string[] | undefined = undefined;
     let scopeLabel = "Overall";
+    let effectiveEndTime: Date | string = selectedExam.endTime;
     const isFaculty = !access.isAdmin && access.examRecord.ownerId !== access.session.user.id;
 
     if (isFaculty) {
@@ -2798,6 +2802,17 @@ export async function getExamCdcReportData(examId: string): Promise<{
           columns: { userId: true },
         });
         studentIdsFilter = members.map((m) => m.userId);
+
+        const groupSchedule = await db.query.examGroups.findFirst({
+          where: and(
+            eq(examGroups.examId, examId),
+            inArray(examGroups.groupId, groupIds),
+          ),
+          columns: { endTime: true },
+        });
+        if (groupSchedule?.endTime) {
+          effectiveEndTime = groupSchedule.endTime;
+        }
       } else {
         return {
           success: false,
@@ -2980,6 +2995,36 @@ export async function getExamCdcReportData(examId: string): Promise<{
       others: branchSummary.reduce((acc, b) => acc + b.others, 0),
     };
 
+    // Fetch faculty name for metadata
+    let facultyName = access.session.user.role === "faculty" ? (access.session.user.name || "") : "";
+    if (!facultyName) {
+      const assignedFacultyList = await db.query.examGroupFaculty.findMany({
+        where: eq(examGroupFaculty.examId, examId),
+        with: {
+          faculty: {
+            columns: { name: true },
+          },
+        },
+      });
+      const names = assignedFacultyList.map((f) => f.faculty.name).filter(Boolean);
+      if (names.length > 0) {
+        facultyName = names.join(", ");
+      }
+    }
+    if (!facultyName && selectedExam.ownerId) {
+      const owner = await db.query.user.findFirst({
+        where: eq(user.id, selectedExam.ownerId),
+        columns: { name: true },
+      });
+      facultyName = owner?.name || "";
+    }
+    if (!facultyName) {
+      facultyName = access.session.user.name || "Faculty Incharge";
+    }
+
+    const topic = selectedExam.description?.trim() || selectedExam.title;
+    const batch = scopeLabel;
+
     return {
       success: true,
       data: {
@@ -2987,11 +3032,14 @@ export async function getExamCdcReportData(examId: string): Promise<{
           id: selectedExam.id,
           title: selectedExam.title,
           startTime: selectedExam.startTime,
-          endTime: selectedExam.endTime,
+          endTime: effectiveEndTime,
           totalPossibleScore: 100,
         },
         role: isFaculty ? "faculty" : "admin",
         scopeLabel,
+        facultyName,
+        topic,
+        batch,
         totalAppeared: students.length,
         branchSummary,
         totals,
