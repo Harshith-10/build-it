@@ -10,6 +10,7 @@ import {
 } from "@/db/schema/assignments";
 import { user } from "@/db/schema/auth";
 import {
+  examAttendance,
   examGroupFaculty,
   examGroups,
   exams,
@@ -468,5 +469,306 @@ export async function deleteAssessmentSubmission(assignmentId: string) {
       success: false,
       error: err.message || "Failed to delete submission",
     };
+  }
+}
+
+async function resolveFacultyAttendanceAccess(
+  assessmentId: string,
+  filterGroupId?: string,
+) {
+  const session = await requireFacultyOrAdmin();
+  if (session.user.role !== "faculty") {
+    return {
+      ok: false as const,
+      error: "Only faculty assigned to a section can manage assessment attendance",
+    };
+  }
+
+  const assessment = await db.query.exams.findFirst({
+    where: and(
+      eq(exams.id, assessmentId),
+      inArray(exams.assessmentType, ["lab_assessment", "coding_assessment"]),
+    ),
+    columns: {
+      id: true,
+      attendancePosted: true,
+    },
+    with: {
+      groups: {
+        columns: { groupId: true },
+      },
+    },
+  });
+
+  if (!assessment) {
+    return { ok: false as const, error: "Assessment not found" };
+  }
+
+  let authorizedGroupIds = await getFacultyAllowedGroupIdsForAssessment(
+    session.user.id,
+    assessmentId,
+  );
+
+  if (assessment.groups.length > 0) {
+    const assessmentGroupSet = new Set(assessment.groups.map((g) => g.groupId));
+    authorizedGroupIds = authorizedGroupIds.filter((id) =>
+      assessmentGroupSet.has(id),
+    );
+  }
+
+  if (authorizedGroupIds.length === 0) {
+    return {
+      ok: false as const,
+      error: "You are not assigned to any section for this assessment",
+    };
+  }
+
+  let targetGroupIds = authorizedGroupIds;
+  if (filterGroupId && filterGroupId !== "all") {
+    if (!authorizedGroupIds.includes(filterGroupId)) {
+      return {
+        ok: false as const,
+        error: "You are not assigned to manage attendance for this section",
+      };
+    }
+    targetGroupIds = [filterGroupId];
+  }
+
+  return {
+    ok: true as const,
+    assessment,
+    authorizedGroupIds,
+    targetGroupIds,
+  };
+}
+
+function revalidateAssessmentAttendancePaths(assessmentId: string) {
+  revalidatePath("/faculty/assessments");
+  revalidatePath("/assessments");
+  revalidatePath(`/exams/${assessmentId}/onboarding`);
+  revalidatePath(`/exams/${assessmentId}/session`);
+}
+
+export async function getAvailableAssessmentSections(
+  assessmentId: string,
+): Promise<{ id: string; name: string }[]> {
+  try {
+    const access = await resolveFacultyAttendanceAccess(assessmentId);
+    if (!access.ok) return [];
+
+    const groups = await db.query.userGroups.findMany({
+      where: inArray(userGroups.id, access.authorizedGroupIds),
+      columns: { id: true, name: true },
+      orderBy: (g, { asc }) => [asc(g.name)],
+    });
+
+    const filtered = groups.filter((g) => {
+      const lower = g.name.trim().toLowerCase();
+      return lower !== "all" && lower !== "all users" && lower !== "all user";
+    });
+
+    return filtered.length > 0 ? filtered : groups;
+  } catch (err) {
+    console.error("[getAvailableAssessmentSections]", err);
+    return [];
+  }
+}
+
+export async function getAssessmentAttendance(
+  assessmentId: string,
+  filterGroupId?: string,
+): Promise<{
+  success: boolean;
+  data?: {
+    attendancePosted: boolean;
+    hasSavedSectionAttendance: boolean;
+    students: {
+      id: string;
+      name: string;
+      email: string;
+      username: string | null;
+      present: boolean;
+    }[];
+  };
+  error?: string;
+}> {
+  try {
+    const access = await resolveFacultyAttendanceAccess(
+      assessmentId,
+      filterGroupId,
+    );
+    if (!access.ok) {
+      return { success: false, error: access.error };
+    }
+
+    const members = await db.query.userGroupMembers.findMany({
+      where: inArray(userGroupMembers.groupId, access.targetGroupIds),
+      with: {
+        user: {
+          columns: {
+            id: true,
+            name: true,
+            email: true,
+            username: true,
+            role: true,
+          },
+        },
+      },
+    });
+
+    const studentMap = new Map<
+      string,
+      { id: string; name: string; email: string; username: string | null }
+    >();
+
+    for (const m of members) {
+      if (
+        m.user &&
+        !studentMap.has(m.userId) &&
+        m.user.role !== "admin" &&
+        m.user.role !== "faculty"
+      ) {
+        studentMap.set(m.userId, {
+          id: m.userId,
+          name: m.user.name,
+          email: m.user.email,
+          username: m.user.username,
+        });
+      }
+    }
+
+    const studentIds = Array.from(studentMap.keys());
+    let presentSet = new Set<string>();
+    let hasSavedSectionAttendance = false;
+
+    if (studentIds.length > 0) {
+      const records = await db.query.examAttendance.findMany({
+        where: and(
+          eq(examAttendance.examId, assessmentId),
+          inArray(examAttendance.userId, studentIds),
+        ),
+      });
+      hasSavedSectionAttendance = records.length > 0;
+      presentSet = new Set(
+        records.filter((r) => r.present).map((r) => r.userId),
+      );
+    }
+
+    const students = Array.from(studentMap.values())
+      .map((student) => ({
+        ...student,
+        present: presentSet.has(student.id),
+      }))
+      .sort((a, b) => {
+        const keyA = (a.username || a.name).toLowerCase();
+        const keyB = (b.username || b.name).toLowerCase();
+        return keyA.localeCompare(keyB);
+      });
+
+    return {
+      success: true,
+      data: {
+        attendancePosted: access.assessment.attendancePosted,
+        hasSavedSectionAttendance,
+        students,
+      },
+    };
+  } catch (err) {
+    console.error("[getAssessmentAttendance]", err);
+    return { success: false, error: "Failed to load assessment attendance" };
+  }
+}
+
+export async function saveAssessmentAttendance(params: {
+  assessmentId: string;
+  presentStudentIds: string[];
+  filterGroupId?: string;
+  allStudentIds?: string[];
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const access = await resolveFacultyAttendanceAccess(
+      params.assessmentId,
+      params.filterGroupId,
+    );
+    if (!access.ok) {
+      return { success: false, error: access.error };
+    }
+
+    const members = await db.query.userGroupMembers.findMany({
+      where: inArray(userGroupMembers.groupId, access.targetGroupIds),
+      with: {
+        user: {
+          columns: { id: true, role: true },
+        },
+      },
+    });
+
+    let targetStudentIds = Array.from(
+      new Set(
+        members
+          .filter(
+            (m) =>
+              m.user &&
+              m.user.role !== "admin" &&
+              m.user.role !== "faculty",
+          )
+          .map((m) => m.userId),
+      ),
+    );
+
+    if (params.allStudentIds && params.allStudentIds.length > 0) {
+      const allowedSet = new Set(params.allStudentIds);
+      targetStudentIds = targetStudentIds.filter((id) => allowedSet.has(id));
+    }
+
+    const presentSet = new Set(params.presentStudentIds);
+
+    if (targetStudentIds.length > 0) {
+      await db
+        .insert(examAttendance)
+        .values(
+          targetStudentIds.map((userId) => ({
+            examId: params.assessmentId,
+            userId,
+            present: presentSet.has(userId),
+            markedAt: new Date(),
+          })),
+        )
+        .onConflictDoUpdate({
+          target: [examAttendance.examId, examAttendance.userId],
+          set: {
+            present: sql`excluded.present`,
+            markedAt: new Date(),
+          },
+        });
+    }
+
+    revalidateAssessmentAttendancePaths(params.assessmentId);
+    return { success: true };
+  } catch (err) {
+    console.error("[saveAssessmentAttendance]", err);
+    return { success: false, error: "Failed to save assessment attendance" };
+  }
+}
+
+export async function postAssessmentAttendance(
+  assessmentId: string,
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const access = await resolveFacultyAttendanceAccess(assessmentId);
+    if (!access.ok) {
+      return { success: false, error: access.error };
+    }
+
+    await db
+      .update(exams)
+      .set({ attendancePosted: true })
+      .where(eq(exams.id, assessmentId));
+
+    revalidateAssessmentAttendancePaths(assessmentId);
+    return { success: true };
+  } catch (err) {
+    console.error("[postAssessmentAttendance]", err);
+    return { success: false, error: "Failed to post assessment attendance" };
   }
 }

@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { db } from "@/db";
-import { examAssignments } from "@/db/schema";
+import { examAssignments, examAttendance } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { buildExamTimingSnapshot, type ExamTimingSnapshot } from "@/lib/exam";
 
@@ -151,5 +151,52 @@ export async function getExamTimingSnapshot(assignmentId: string) {
   } catch (error) {
     console.error("Failed to get exam timing snapshot:", error);
     return { success: false, error: "Failed to get exam timing snapshot" };
+  }
+}
+
+export async function checkExamAttendanceStatus(
+  assignmentId: string,
+): Promise<{ locked: boolean; examId?: string }> {
+  try {
+    const session = await auth.api.getSession({
+      headers: await headers(),
+    });
+
+    if (!session?.user) {
+      return { locked: false };
+    }
+
+    const assignment = await db.query.examAssignments.findFirst({
+      where: and(
+        eq(examAssignments.id, assignmentId),
+        eq(examAssignments.userId, session.user.id),
+      ),
+      columns: { examId: true },
+      with: {
+        exam: {
+          columns: { attendancePosted: true },
+        },
+      },
+    });
+
+    if (!assignment?.exam.attendancePosted) {
+      return { locked: false };
+    }
+
+    const attendance = await db.query.examAttendance.findFirst({
+      where: and(
+        eq(examAttendance.examId, assignment.examId),
+        eq(examAttendance.userId, session.user.id),
+      ),
+      columns: { present: true },
+    });
+
+    if (attendance && !attendance.present) {
+      return { locked: true, examId: assignment.examId };
+    }
+
+    return { locked: false };
+  } catch {
+    return { locked: false };
   }
 }
