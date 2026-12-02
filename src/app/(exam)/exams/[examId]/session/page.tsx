@@ -125,6 +125,7 @@ export default async function SessionPage({
       }}
       timingSnapshot={timingSnapshot}
       examTitle={exam?.title || "Exam Session"}
+      examId={examId}
       assignmentId={assignment.id}
       completedQuestionIds={completedQuestionIds}
       latestSubmissions={latestSubmissions}

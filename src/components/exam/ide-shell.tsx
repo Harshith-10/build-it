@@ -2,7 +2,10 @@
 
 import { useQueryState } from "nuqs";
 import { useEffect, useState } from "react";
-import { getExamTimingSnapshot } from "@/actions/student/exams/exam-lifecycle";
+import {
+  checkExamAttendanceStatus,
+  getExamTimingSnapshot,
+} from "@/actions/student/exams/exam-lifecycle";
 import {
   SidebarInset,
   SidebarProvider,
@@ -44,6 +47,7 @@ interface IDEShellProps {
   };
   timingSnapshot: ExamTimingSnapshot;
   examTitle: string;
+  examId?: string;
   assignmentId: string;
   completedQuestionIds: string[];
   latestSubmissions?: Record<string, Record<string, string>>;
@@ -65,6 +69,7 @@ export function IDEShell({
   user,
   timingSnapshot,
   examTitle,
+  examId,
   assignmentId,
   completedQuestionIds,
   latestSubmissions,
@@ -125,6 +130,29 @@ export function IDEShell({
       clearInterval(interval);
     };
   }, [assignmentId]);
+
+  useEffect(() => {
+    let disposed = false;
+
+    const checkAttendance = async () => {
+      const result = await checkExamAttendanceStatus(assignmentId);
+      if (!disposed && result.locked) {
+        const targetExamId = examId || result.examId;
+        if (targetExamId) {
+          window.location.assign(`/exams/${targetExamId}/onboarding`);
+        }
+      }
+    };
+
+    const initial = setTimeout(checkAttendance, 15000);
+    const interval = setInterval(checkAttendance, 30000);
+
+    return () => {
+      disposed = true;
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
+  }, [assignmentId, examId]);
 
   const hardDeadlineReached = syncedNowMs >= timing.deadlineMs;
   const graceExpired = syncedNowMs > timing.graceDeadlineMs;

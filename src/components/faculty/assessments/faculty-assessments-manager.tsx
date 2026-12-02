@@ -20,6 +20,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  ClipboardCheck,
   Clock,
   Code2,
   Download,
@@ -90,6 +91,7 @@ import { DataTableColumnHeader } from "@/components/ui/data-table-column-header"
 import { DataTableViewOptions } from "@/components/ui/data-table-view-options";
 import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
+import { AssessmentAttendanceView } from "./assessment-attendance-view";
 
 type FacultyAssessmentItem = Awaited<
   ReturnType<typeof getFacultyAssessments>
@@ -167,7 +169,11 @@ function renderStatusBadge(status: string) {
   }
 }
 
-export function FacultyAssessmentsManager() {
+export function FacultyAssessmentsManager({
+  canManageAttendance = true,
+}: {
+  canManageAttendance?: boolean;
+}) {
   const [assessments, setAssessments] = useState<FacultyAssessmentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<
@@ -189,6 +195,10 @@ export function FacultyAssessmentsManager() {
   // Submissions View State
   const [activeSubmissionsAssessment, setActiveSubmissionsAssessment] =
     useState<FacultyAssessmentItem | null>(null);
+  const [activeAttendanceAssessment, setActiveAttendanceAssessment] = useState<{
+    assessment: FacultyAssessmentItem;
+    groupId?: string;
+  } | null>(null);
   const [submissionsList, setSubmissionsList] = useState<any[]>([]);
   const [loadingSubmissions, setLoadingSubmissions] = useState(false);
   const [subSearchQuery, setSubSearchQuery] = useState("");
@@ -726,6 +736,19 @@ export function FacultyAssessmentsManager() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                {canManageAttendance && (
+                  <DropdownMenuItem
+                    onClick={() =>
+                      setActiveAttendanceAssessment({
+                        assessment: item,
+                        groupId: groupId || undefined,
+                      })
+                    }
+                  >
+                    <ClipboardCheck className="w-4 h-4 mr-2" />
+                    Attendance
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem
                   onClick={() =>
                     openSubmissionsView(item, groupId || undefined)
@@ -746,7 +769,7 @@ export function FacultyAssessmentsManager() {
         },
       },
     ],
-    [],
+    [canManageAttendance],
   );
 
   const table = useReactTable({
@@ -848,6 +871,24 @@ export function FacultyAssessmentsManager() {
     link.click();
     URL.revokeObjectURL(url);
     toast.success("Submissions exported successfully");
+  }
+
+  // ─── ATTENDANCE IN-PLACE VIEW (FULL PAGE) ─────────────────────────────────
+  if (activeAttendanceAssessment) {
+    return (
+      <AssessmentAttendanceView
+        assessmentId={activeAttendanceAssessment.assessment.id}
+        assessmentTitle={activeAttendanceAssessment.assessment.title}
+        folderName={
+          selectedLab?.name || selectedCodingFolder?.name || "Assessments"
+        }
+        initialGroupId={activeAttendanceAssessment.groupId}
+        onBack={() => {
+          setActiveAttendanceAssessment(null);
+          loadAssessments();
+        }}
+      />
+    );
   }
 
   // ─── SUBMISSIONS IN-PLACE VIEW (FULL PAGE EXPANDED TABLE) ─────────────────
