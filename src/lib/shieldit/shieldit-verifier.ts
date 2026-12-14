@@ -46,7 +46,7 @@ export interface ShieldItChallengeStore {
   clear?(): Promise<void> | void;
 }
 
-const SHIELDIT_CHALLENGE_PREFIX = "shieldit_challenge:";
+const SHIELDIT_CHALLENGE_PREFIX = "shieldit-challenge:";
 const CLEANUP_INTERVAL_MS = 60_000;
 let lastPostgresCleanupAt = 0;
 
