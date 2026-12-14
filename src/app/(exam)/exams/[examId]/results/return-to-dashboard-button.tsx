@@ -1,7 +1,9 @@
 "use client";
 
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { stopShieldItLockdown } from "@/lib/shieldit/shieldit-client";
 
 interface ReturnToDashboardButtonProps {
   href?: string;
@@ -13,6 +15,11 @@ export function ReturnToDashboardButton({
   label = "Return to Dashboard",
 }: ReturnToDashboardButtonProps) {
   const router = useRouter();
+
+  // Ensure extensions are unlocked once on results screen
+  useEffect(() => {
+    stopShieldItLockdown().catch(() => {});
+  }, []);
 
   const handleReturn = async () => {
     if (document.fullscreenElement) {
