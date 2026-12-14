@@ -17,6 +17,8 @@ const labelMap: Record<string, string> = {
   admin: "Admin",
   problems: "Problems",
   exams: "Examinations",
+  assessments: "Assessments",
+  attendance: "Attendance",
   edit: "Edit",
   submissions: "Submissions",
   groups: "Groups",
@@ -24,6 +26,8 @@ const labelMap: Record<string, string> = {
   users: "Users",
   new: "Create",
   labs: "Laboratory",
+  requests: "Requests",
+  "jet-stats": "Jet Stats",
 };
 
 export function AdminHeader() {
@@ -33,7 +37,14 @@ export function AdminHeader() {
 
   const rawCrumbs = segments.map((seg, idx) => {
     const href = `/${segments.slice(0, idx + 1).join("/")}`;
-    const label = labelMap[seg] || (seg.length > 8 ? "" : seg);
+    let label = labelMap[seg];
+    if (!label) {
+      if (seg.length > 8) {
+        label = segments[idx - 1] === "assessments" ? "Folder" : "";
+      } else {
+        label = seg;
+      }
+    }
     return { href, label };
   });
 

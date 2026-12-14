@@ -3,7 +3,15 @@
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 
-export function ReturnToDashboardButton() {
+interface ReturnToDashboardButtonProps {
+  href?: string;
+  label?: string;
+}
+
+export function ReturnToDashboardButton({
+  href = "/exams",
+  label = "Return to Dashboard",
+}: ReturnToDashboardButtonProps) {
   const router = useRouter();
 
   const handleReturn = async () => {
@@ -14,8 +22,8 @@ export function ReturnToDashboardButton() {
         );
       });
     }
-    router.push("/exams");
+    router.push(href);
   };
 
-  return <Button onClick={handleReturn}>Return to Dashboard</Button>;
+  return <Button onClick={handleReturn}>{label}</Button>;
 }

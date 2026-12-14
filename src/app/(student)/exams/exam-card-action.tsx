@@ -16,6 +16,7 @@ interface ExamCardActionProps {
   isSubmitted?: boolean;
   isInProgress?: boolean;
   serverNowMs: number;
+  resultsHref?: string;
 }
 
 export function ExamCardAction({
@@ -25,6 +26,7 @@ export function ExamCardAction({
   isSubmitted = false,
   isInProgress = false,
   serverNowMs,
+  resultsHref,
 }: ExamCardActionProps) {
   const [status, setStatus] = useState(initialStatus);
   const [timeLeft, setTimeLeft] = useState<string | null>(null);
@@ -74,7 +76,7 @@ export function ExamCardAction({
   if (isSubmitted) {
     return (
       <Button variant="secondary" className="w-full group" asChild>
-        <Link href={`/exams/${examId}/results`}>
+        <Link href={resultsHref ?? `/exams/${examId}/results`}>
           <CheckCircle className="mr-2 h-4 w-4 text-green-500" />
           Submitted - View Results
         </Link>
@@ -98,7 +100,10 @@ export function ExamCardAction({
     }
 
     return (
-      <Button className="w-full group bg-blue-600 hover:bg-blue-700 text-white" asChild>
+      <Button
+        className="w-full group bg-blue-600 hover:bg-blue-700 text-white"
+        asChild
+      >
         <Link href={`/exams/${examId}/session`}>
           Resume Session
           <ArrowRight className="ml-2 h-4 w-4 transition-transform group-hover:translate-x-1" />
@@ -136,11 +141,10 @@ export function ExamCardAction({
     return (
       <Button
         variant="outline"
-        className="w-full cursor-not-allowed"
-        asChild
+        className="w-full cursor-not-allowed text-muted-foreground"
         disabled
       >
-        <span className="text-muted-foreground">Exam Ended</span>
+        Exam Ended
       </Button>
     );
   }

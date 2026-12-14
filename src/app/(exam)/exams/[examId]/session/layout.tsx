@@ -33,6 +33,8 @@ export default async function SessionLayout({
         columns: {
           durationMinutes: true,
           attendancePosted: true,
+          assessmentType: true,
+          labId: true,
         },
       },
     },
@@ -53,8 +55,15 @@ export default async function SessionLayout({
     }
   }
 
+  const isAssessment =
+    assignment.exam.assessmentType === "lab_assessment" ||
+    assignment.exam.assessmentType === "coding_assessment";
+  const resultsPath = isAssessment
+    ? `/assessments/${assignment.exam.labId || "general"}/${examId}/results`
+    : `/exams/${examId}/results`;
+
   if (assignment.status === "completed") {
-    redirect(`/exams/${examId}/results`);
+    redirect(resultsPath);
   }
 
   const timing = buildExamTimingSnapshot({
@@ -71,7 +80,7 @@ export default async function SessionLayout({
       })
       .where(eq(examAssignments.id, assignment.id));
 
-    redirect(`/exams/${examId}/results`);
+    redirect(resultsPath);
   }
 
   return (
