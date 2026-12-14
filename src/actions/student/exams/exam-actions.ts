@@ -34,7 +34,7 @@ export async function getShieldItExamChallenge(examId?: string): Promise<
     return { success: false, error: "Unauthorized" };
   }
 
-  const challenge = generateShieldItChallenge(session.user.id, examId);
+  const challenge = await generateShieldItChallenge(session.user.id, examId);
   return {
     success: true,
     userId: session.user.id,
@@ -80,7 +80,7 @@ export async function initializeExamSession(
           "ShieldIt Proctor Verification Required: Please ensure the official ShieldIt extension is active.",
       };
     }
-    const verification = verifyShieldItSignature(
+    const verification = await verifyShieldItSignature(
       userId,
       examId,
       shielditPayload,
