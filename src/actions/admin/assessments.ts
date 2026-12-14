@@ -7,12 +7,12 @@ import { examAssignments, submissions } from "@/db/schema/assignments";
 import { user } from "@/db/schema/auth";
 import type { GradingConfigMap, StrategyConfig } from "@/db/schema/exams";
 import { examGroupFaculty, examGroups, exams } from "@/db/schema/exams";
-import { labs, labGroupFaculty } from "@/db/schema/labs";
+import { userGroups } from "@/db/schema/groups";
+import { labGroupFaculty, labs } from "@/db/schema/labs";
 import {
   examCollections,
   questionCollections,
 } from "@/db/schema/question-collections";
-import { userGroups } from "@/db/schema/groups";
 import { requireAdmin, requireFacultyOrAdmin } from "@/lib/auth-access";
 
 function deriveAssessmentStatus(
@@ -163,8 +163,29 @@ export async function getAssessments({
   }));
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function getAssessmentFolder(folderId: string) {
+  await requireFacultyOrAdmin();
+  if (!UUID_RE.test(folderId)) return null;
+
+  return db.query.labs.findFirst({
+    where: eq(labs.id, folderId),
+    columns: {
+      id: true,
+      name: true,
+      code: true,
+      semester: true,
+      description: true,
+      branch: true,
+    },
+  });
+}
+
 export async function getAssessment(id: string) {
   await requireAdmin();
+  if (!UUID_RE.test(id)) return null;
 
   const item = await db.query.exams.findFirst({
     where: eq(exams.id, id),

@@ -1,11 +1,15 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getStudentAssessments } from "@/actions/student/assessments";
-import { auth } from "@/lib/auth";
 import { PageHeader } from "@/components/admin/page-header";
 import { StudentAssessmentsManager } from "@/components/student/assessments/student-assessments-manager";
+import { auth } from "@/lib/auth";
 
-export default async function StudentAssessmentsPage() {
+export default async function StudentAssessmentsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ category?: string }>;
+}) {
   const session = await auth.api.getSession({
     headers: await headers(),
   });
@@ -18,7 +22,12 @@ export default async function StudentAssessmentsPage() {
     redirect("/redirect");
   }
 
-  const assessments = await getStudentAssessments();
+  const [{ category }, assessments] = await Promise.all([
+    searchParams,
+    getStudentAssessments(),
+  ]);
+  const initialCategory =
+    category === "coding_assessment" ? "coding_assessment" : "lab_assessment";
   const serverNowMs = Date.now();
 
   return (
@@ -30,6 +39,7 @@ export default async function StudentAssessmentsPage() {
       <StudentAssessmentsManager
         assessments={assessments}
         serverNowMs={serverNowMs}
+        initialCategory={initialCategory}
       />
     </div>
   );
