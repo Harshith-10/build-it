@@ -37,6 +37,7 @@ export default async function McqSessionPage({
         columns: {
           title: true,
           durationMinutes: true,
+          timePerQuestionMinutes: true,
           marksPerQuestion: true,
           endTime: true,
         },
@@ -123,6 +124,7 @@ export default async function McqSessionPage({
       examId={examId}
       examTitle={attempt.exam.title}
       marksPerQuestion={attempt.exam.marksPerQuestion}
+      timePerQuestionMinutes={attempt.exam.timePerQuestionMinutes}
       attemptId={attempt.id}
       user={{
         name: session.user.name,

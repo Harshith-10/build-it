@@ -53,6 +53,7 @@ interface McqSessionShellProps {
   examId: string;
   examTitle: string;
   marksPerQuestion: number;
+  timePerQuestionMinutes?: number | null;
   attemptId: string;
   user: {
     name: string;
@@ -73,17 +74,80 @@ function formatCountdown(ms: number): string {
     .padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
 }
 
+function formatQuestionCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+}
+
 export function McqSessionShell({
   examId,
   examTitle,
   marksPerQuestion,
+  timePerQuestionMinutes,
   attemptId,
   user,
   timingSnapshot,
   questions,
 }: McqSessionShellProps) {
   const router = useRouter();
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const perQuestionTotalSec =
+    timePerQuestionMinutes && timePerQuestionMinutes > 0
+      ? Math.max(1, Math.round(timePerQuestionMinutes * 60))
+      : null;
+  const timerStorageKey = `mcq-qtimer-${attemptId}`;
+  const indexStorageKey = `mcq-qidx-${attemptId}`;
+
+  const [questionSecondsMap, setQuestionSecondsMap] = useState<
+    Record<string, number>
+  >(() => {
+    const defaults: Record<string, number> = {};
+    if (perQuestionTotalSec === null) return defaults;
+    for (const q of questions) {
+      defaults[q.questionId] = perQuestionTotalSec;
+    }
+    if (typeof window !== "undefined") {
+      try {
+        const raw = window.sessionStorage.getItem(timerStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          for (const q of questions) {
+            const v = parsed[q.questionId];
+            if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+              defaults[q.questionId] = Math.min(
+                perQuestionTotalSec,
+                Math.floor(v),
+              );
+            }
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return defaults;
+  });
+
+  const [currentIndex, setCurrentIndex] = useState(() => {
+    if (typeof window !== "undefined" && perQuestionTotalSec !== null) {
+      try {
+        const rawIdx = window.sessionStorage.getItem(indexStorageKey);
+        const parsedIdx =
+          rawIdx !== null ? Number.parseInt(rawIdx, 10) : Number.NaN;
+        if (
+          Number.isInteger(parsedIdx) &&
+          parsedIdx >= 0 &&
+          parsedIdx < questions.length
+        ) {
+          return parsedIdx;
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return 0;
+  });
   const [answers, setAnswers] = useState<Record<string, McqOptionKey | null>>(
     () => {
       const map: Record<string, McqOptionKey | null> = {};
@@ -170,6 +234,14 @@ export function McqSessionShell({
       });
 
       if (res.success && res.redirectPath) {
+        if (typeof window !== "undefined") {
+          try {
+            window.sessionStorage.removeItem(timerStorageKey);
+            window.sessionStorage.removeItem(indexStorageKey);
+          } catch {
+            // Ignore storage errors
+          }
+        }
         if (document.fullscreenElement) {
           await document.exitFullscreen().catch(() => {});
         }
@@ -181,7 +253,7 @@ export function McqSessionShell({
         if (force) setHasAutoSubmitted(false);
       }
     },
-    [attemptId, isFinishing, router],
+    [attemptId, indexStorageKey, isFinishing, router, timerStorageKey],
   );
 
   const hardDeadlineReached = syncedNowMs >= timing.deadlineMs;
@@ -194,6 +266,106 @@ export function McqSessionShell({
   }, [hardDeadlineReached, hasAutoSubmitted, submitExam]);
 
   const currentQuestion = questions[currentIndex];
+  const currentQuestionId = currentQuestion?.questionId;
+  const currentQuestionSeconds =
+    perQuestionTotalSec !== null && currentQuestionId
+      ? (questionSecondsMap[currentQuestionId] ?? perQuestionTotalSec)
+      : null;
+  const isCurrentExpired =
+    perQuestionTotalSec !== null && currentQuestionSeconds === 0;
+
+  useEffect(() => {
+    if (perQuestionTotalSec === null || typeof window === "undefined") return;
+    try {
+      window.sessionStorage.setItem(
+        timerStorageKey,
+        JSON.stringify(questionSecondsMap),
+      );
+      window.sessionStorage.setItem(indexStorageKey, String(currentIndex));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [
+    currentIndex,
+    indexStorageKey,
+    perQuestionTotalSec,
+    questionSecondsMap,
+    timerStorageKey,
+  ]);
+
+  useEffect(() => {
+    if (
+      perQuestionTotalSec === null ||
+      !currentQuestionId ||
+      isFinishing ||
+      hasAutoSubmitted ||
+      hardDeadlineReached
+    ) {
+      return;
+    }
+
+    const interval = setInterval(() => {
+      setQuestionSecondsMap((prev) => {
+        const current = prev[currentQuestionId] ?? perQuestionTotalSec;
+        if (current <= 0) return prev;
+        return { ...prev, [currentQuestionId]: current - 1 };
+      });
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [
+    currentQuestionId,
+    hardDeadlineReached,
+    hasAutoSubmitted,
+    isFinishing,
+    perQuestionTotalSec,
+  ]);
+
+  useEffect(() => {
+    if (
+      perQuestionTotalSec === null ||
+      currentQuestionSeconds !== 0 ||
+      isFinishing ||
+      hasAutoSubmitted ||
+      hardDeadlineReached
+    ) {
+      return;
+    }
+
+    const nextForwardIdx = questions.findIndex(
+      (q, idx) =>
+        idx > currentIndex &&
+        (questionSecondsMap[q.questionId] ?? perQuestionTotalSec) > 0,
+    );
+    const nextAnyIdx =
+      nextForwardIdx !== -1
+        ? nextForwardIdx
+        : questions.findIndex(
+            (q) =>
+              (questionSecondsMap[q.questionId] ?? perQuestionTotalSec) > 0,
+          );
+
+    if (nextAnyIdx !== -1) {
+      toast.info(
+        `Time's up for Question ${currentIndex + 1}. Moving to Question ${nextAnyIdx + 1}.`,
+      );
+      setCurrentIndex(nextAnyIdx);
+    } else {
+      setHasAutoSubmitted(true);
+      void submitExam(true);
+    }
+  }, [
+    currentIndex,
+    currentQuestionSeconds,
+    hardDeadlineReached,
+    hasAutoSubmitted,
+    isFinishing,
+    perQuestionTotalSec,
+    questionSecondsMap,
+    questions,
+    submitExam,
+  ]);
+
   if (!currentQuestion) return null;
 
   const selectedOption = answers[currentQuestion.questionId] ?? null;
@@ -224,6 +396,7 @@ export function McqSessionShell({
   };
 
   const handleSelectOption = (canonicalKey: McqOptionKey | null) => {
+    if (isCurrentExpired) return;
     const qId = currentQuestion.questionId;
     setAnswers((prev) => ({ ...prev, [qId]: canonicalKey }));
     void persistAnswer(qId, canonicalKey);
@@ -267,6 +440,23 @@ export function McqSessionShell({
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
+          {currentQuestionSeconds !== null && (
+            <div
+              className={cn(
+                "flex items-center gap-1.5 rounded-md border bg-muted/50 px-2.5 py-1.5 font-mono text-xs sm:text-sm font-semibold",
+                currentQuestionSeconds <= 15 &&
+                  "text-destructive border-destructive/50 bg-destructive/10",
+              )}
+              title="Remaining time for current question"
+            >
+              <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+              <span className="text-[11px] font-sans font-medium text-muted-foreground hidden sm:inline">
+                Q{currentIndex + 1}:
+              </span>
+              <span>{formatQuestionCountdown(currentQuestionSeconds)}</span>
+            </div>
+          )}
+
           <div
             className={cn(
               "flex items-center gap-2 rounded-md border bg-muted/50 px-3 py-1.5 font-mono text-sm font-semibold",
@@ -317,6 +507,11 @@ export function McqSessionShell({
                   {marksPerQuestion} Mark{marksPerQuestion === 1 ? "" : "s"} •
                   No Negative Marking
                 </Badge>
+                {isCurrentExpired && (
+                  <Badge variant="destructive" className="text-xs">
+                    Time Expired (Locked)
+                  </Badge>
+                )}
               </div>
               <Button
                 type="button"
@@ -347,9 +542,13 @@ export function McqSessionShell({
                   <button
                     key={opt.canonicalKey}
                     type="button"
+                    disabled={isCurrentExpired}
                     onClick={() => handleSelectOption(opt.canonicalKey)}
                     className={cn(
-                      "w-full text-left rounded-xl border p-3.5 sm:p-4 flex items-start gap-3.5 transition-all cursor-pointer",
+                      "w-full text-left rounded-xl border p-3.5 sm:p-4 flex items-start gap-3.5 transition-all",
+                      isCurrentExpired
+                        ? "opacity-60 cursor-not-allowed"
+                        : "cursor-pointer",
                       isSelected
                         ? "border-primary bg-primary/10 ring-1 ring-primary"
                         : "bg-card hover:bg-muted/40 border-border",
@@ -393,7 +592,7 @@ export function McqSessionShell({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={selectedOption === null}
+                disabled={selectedOption === null || isCurrentExpired}
                 onClick={() => handleSelectOption(null)}
               >
                 Clear Response
@@ -444,6 +643,9 @@ export function McqSessionShell({
                 answers[q.questionId] !== null &&
                 answers[q.questionId] !== undefined;
               const isRev = Boolean(markedMap[q.questionId]);
+              const isExpired =
+                perQuestionTotalSec !== null &&
+                (questionSecondsMap[q.questionId] ?? perQuestionTotalSec) === 0;
 
               return (
                 <button
@@ -453,6 +655,7 @@ export function McqSessionShell({
                   className={cn(
                     "h-9 rounded-md font-mono text-xs font-semibold transition-all cursor-pointer border",
                     isCurrent && "ring-2 ring-primary ring-offset-1",
+                    isExpired && "opacity-65",
                     isRev
                       ? "bg-amber-500 text-black border-amber-500"
                       : isAns

@@ -39,6 +39,7 @@ export function McqOnboardingClient({
     title: string;
     description: string | null;
     durationMinutes: number;
+    timePerQuestionMinutes?: number | null;
     questionCount: number;
     totalMarks: number;
   };
@@ -109,8 +110,12 @@ export function McqOnboardingClient({
             <div className="rounded-lg border bg-muted/40 p-3.5 text-foreground">
               <div className="font-semibold">{exam.title}</div>
               <div className="text-xs text-muted-foreground mt-1">
-                {exam.durationMinutes} minutes · {exam.questionCount} questions
-                · {exam.totalMarks} marks · No Negative Marking
+                {exam.durationMinutes} minutes
+                {exam.timePerQuestionMinutes
+                  ? ` · ${exam.timePerQuestionMinutes} min/question`
+                  : ""}{" "}
+                · {exam.questionCount} questions · {exam.totalMarks} marks · No
+                Negative Marking
               </div>
             </div>
 
@@ -133,6 +138,13 @@ export function McqOnboardingClient({
                   Your score is shown immediately on submit; the answer key
                   unlocks after the exam window ends.
                 </li>
+                {exam.timePerQuestionMinutes && (
+                  <li>
+                    Each question has a{" "}
+                    <strong>{exam.timePerQuestionMinutes}-minute</strong> timer
+                    and automatically advances when time expires.
+                  </li>
+                )}
               </ul>
             </div>
           </div>

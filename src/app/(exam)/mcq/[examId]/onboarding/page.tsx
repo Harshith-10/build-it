@@ -118,6 +118,7 @@ export default async function McqOnboardingPage({
           title: exam.title,
           description: exam.description,
           durationMinutes: exam.durationMinutes,
+          timePerQuestionMinutes: exam.timePerQuestionMinutes,
           questionCount: exam.questionCount,
           totalMarks: Number(
             (exam.questionCount * exam.marksPerQuestion).toFixed(2),

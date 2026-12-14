@@ -76,7 +76,9 @@ const mcqFormSchema = z.object({
   description: z.string().default(""),
   startTime: z.string().min(1, "Start time is required"),
   endTime: z.string().min(1, "End time is required"),
-  durationMinutes: z.coerce.number().min(1, "Duration must be at least 1 min"),
+  timePerQuestionMinutes: z.coerce
+    .number()
+    .positive("Time per question must be greater than 0"),
   questionCount: z.coerce
     .number()
     .min(1, "Number of questions must be at least 1"),
@@ -106,7 +108,8 @@ export interface McqExamInitialData {
   description: string | null;
   startTime: Date | string;
   endTime: Date | string;
-  durationMinutes: number;
+  durationMinutes?: number;
+  timePerQuestionMinutes?: number | null;
   questionCount: number;
   marksPerQuestion: number;
   shuffleMode: McqShuffleMode;
@@ -169,7 +172,17 @@ export function McqExamForm({
           description: initialData.description || "",
           startTime: new Date(initialData.startTime).toISOString(),
           endTime: new Date(initialData.endTime).toISOString(),
-          durationMinutes: initialData.durationMinutes,
+          timePerQuestionMinutes:
+            initialData.timePerQuestionMinutes &&
+            initialData.timePerQuestionMinutes > 0
+              ? initialData.timePerQuestionMinutes
+              : initialData.durationMinutes && initialData.questionCount > 0
+                ? Number(
+                    (
+                      initialData.durationMinutes / initialData.questionCount
+                    ).toFixed(2),
+                  )
+                : 1.5,
           questionCount: initialData.questionCount,
           marksPerQuestion: initialData.marksPerQuestion,
           shuffleMode: initialData.shuffleMode,
@@ -186,7 +199,7 @@ export function McqExamForm({
           description: "",
           startTime: "",
           endTime: "",
-          durationMinutes: 45,
+          timePerQuestionMinutes: 1.5,
           questionCount: 30,
           marksPerQuestion: 1,
           shuffleMode: "both",
@@ -215,6 +228,11 @@ export function McqExamForm({
 
   const questionCountVal = Number(form.watch("questionCount") || 0);
   const marksPerQVal = Number(form.watch("marksPerQuestion") || 0);
+  const timePerQuestionVal = Number(form.watch("timePerQuestionMinutes") || 0);
+  const totalDurationMinutes =
+    questionCountVal > 0 && timePerQuestionVal > 0
+      ? Math.max(1, Math.ceil(questionCountVal * timePerQuestionVal))
+      : 0;
   const totalMarksPreview = Number(
     (questionCountVal * marksPerQVal).toFixed(2),
   );
@@ -292,10 +310,16 @@ export function McqExamForm({
       return;
     }
 
+    const computedDurationMinutes = Math.max(
+      1,
+      Math.ceil(data.questionCount * data.timePerQuestionMinutes),
+    );
+
     setIsSubmitting(true);
     try {
       const res = await upsertMcqExam({
         ...data,
+        durationMinutes: computedDurationMinutes,
         questions: uploadedQuestions.length > 0 ? uploadedQuestions : undefined,
       });
 
@@ -343,8 +367,9 @@ export function McqExamForm({
 
             <div className="flex items-center gap-2">
               <Badge variant="outline" className="py-1.5 px-3 font-medium">
-                {questionCountVal || 0} Qs • {totalMarksPreview} Marks • No
-                Negative Marking
+                {questionCountVal || 0} Qs • {timePerQuestionVal || 0} min/Q (
+                {totalDurationMinutes} min total) • {totalMarksPreview} Marks •
+                No Negative Marking
               </Badge>
               <Button type="submit" disabled={isSubmitting}>
                 {isSubmitting ? (
@@ -368,8 +393,8 @@ export function McqExamForm({
                   <CardHeader>
                     <CardTitle>Basic Details</CardTitle>
                     <CardDescription>
-                      Configure MCQ examination title, instructions, schedule
-                      window, and duration.
+                      Configure MCQ examination title, instructions, and
+                      schedule window.
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-4">
@@ -408,7 +433,7 @@ export function McqExamForm({
                       )}
                     />
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <FormField
                         control={form.control}
                         name="startTime"
@@ -440,31 +465,6 @@ export function McqExamForm({
                           </FormItem>
                         )}
                       />
-
-                      <FormField
-                        control={form.control}
-                        name="durationMinutes"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Duration (Minutes) *</FormLabel>
-                            <FormControl>
-                              <Input
-                                type="number"
-                                min={1}
-                                value={
-                                  typeof field.value === "number"
-                                    ? field.value
-                                    : ""
-                                }
-                                onChange={(e) =>
-                                  field.onChange(Number(e.target.value))
-                                }
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
                     </div>
                     <p className="text-xs text-muted-foreground">
                       Times are selected in your local timezone and stored as
@@ -485,111 +485,147 @@ export function McqExamForm({
                   <CardHeader>
                     <CardTitle>Question Selection &amp; Grading</CardTitle>
                     <CardDescription>
-                      Configure Random N question sampling, marks per question
-                      (no negative marking), and shuffle mode.
+                      Configure Random N question sampling, fixed time per
+                      question (auto-computes total duration &amp;
+                      auto-advances), marks per question (no negative marking),
+                      and shuffle mode.
                     </CardDescription>
                   </CardHeader>
-                  <CardContent className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <FormField
-                      control={form.control}
-                      name="questionCount"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>No. of Questions (Random N) *</FormLabel>
-                          <FormControl>
-                            <Input
-                              type="number"
-                              min={1}
-                              max={
-                                activePool.length > 0
-                                  ? activePool.length
-                                  : undefined
-                              }
-                              value={
-                                typeof field.value === "number"
-                                  ? field.value
-                                  : ""
-                              }
-                              onChange={(e) =>
-                                field.onChange(Number(e.target.value))
-                              }
-                            />
-                          </FormControl>
-                          <p className="text-xs text-muted-foreground">
-                            {activePool.length > 0
-                              ? `Randomly picks ${Math.min(questionCountVal || 0, activePool.length)} of ${activePool.length} uploaded questions per student.`
-                              : "Upload a question bank below first."}
-                          </p>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name="marksPerQuestion"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Marks per Question *</FormLabel>
-                          <FormControl>
-                            <Input
-                              type="number"
-                              min={0.5}
-                              step={0.5}
-                              value={
-                                typeof field.value === "number"
-                                  ? field.value
-                                  : ""
-                              }
-                              onChange={(e) =>
-                                field.onChange(Number(e.target.value))
-                              }
-                            />
-                          </FormControl>
-                          <p className="text-xs text-muted-foreground">
-                            Total Marks: {totalMarksPreview} (No negative
-                            marking)
-                          </p>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name="shuffleMode"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Shuffle Mode *</FormLabel>
-                          <Select
-                            value={field.value}
-                            onValueChange={field.onChange}
-                          >
+                  <CardContent>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                      <FormField
+                        control={form.control}
+                        name="questionCount"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>No. of Questions (Random N) *</FormLabel>
                             <FormControl>
-                              <SelectTrigger>
-                                <SelectValue placeholder="Select shuffle mode" />
-                              </SelectTrigger>
+                              <Input
+                                type="number"
+                                min={1}
+                                max={
+                                  activePool.length > 0
+                                    ? activePool.length
+                                    : undefined
+                                }
+                                value={
+                                  typeof field.value === "number"
+                                    ? field.value
+                                    : ""
+                                }
+                                onChange={(e) =>
+                                  field.onChange(Number(e.target.value))
+                                }
+                              />
                             </FormControl>
-                            <SelectContent>
-                              <SelectItem value="both">
-                                Both Questions &amp; Options
-                              </SelectItem>
-                              <SelectItem value="questions_only">
-                                Only Questions
-                              </SelectItem>
-                              <SelectItem value="options_only">
-                                Only Options
-                              </SelectItem>
-                              <SelectItem value="none">No Shuffle</SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <p className="text-xs text-muted-foreground">
-                            Controls per-student randomization order.
-                          </p>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
+                            <p className="text-xs text-muted-foreground">
+                              {activePool.length > 0
+                                ? `Randomly picks ${Math.min(questionCountVal || 0, activePool.length)} of ${activePool.length} uploaded questions per student.`
+                                : "Upload a question bank below first."}
+                            </p>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="marksPerQuestion"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Marks per Question *</FormLabel>
+                            <FormControl>
+                              <Input
+                                type="number"
+                                min={0.5}
+                                step={0.5}
+                                value={
+                                  typeof field.value === "number"
+                                    ? field.value
+                                    : ""
+                                }
+                                onChange={(e) =>
+                                  field.onChange(Number(e.target.value))
+                                }
+                              />
+                            </FormControl>
+                            <p className="text-xs text-muted-foreground">
+                              Total Marks: {totalMarksPreview} (No negative
+                              marking)
+                            </p>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="shuffleMode"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Shuffle Mode *</FormLabel>
+                            <Select
+                              value={field.value}
+                              onValueChange={field.onChange}
+                            >
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Select shuffle mode" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="both">
+                                  Both Questions &amp; Options
+                                </SelectItem>
+                                <SelectItem value="questions_only">
+                                  Only Questions
+                                </SelectItem>
+                                <SelectItem value="options_only">
+                                  Only Options
+                                </SelectItem>
+                                <SelectItem value="none">No Shuffle</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <p className="text-xs text-muted-foreground">
+                              Controls per-student randomization order.
+                            </p>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="timePerQuestionMinutes"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Time per Question (Min) *</FormLabel>
+                            <FormControl>
+                              <Input
+                                type="number"
+                                min={0.25}
+                                step={0.25}
+                                value={
+                                  typeof field.value === "number" &&
+                                  !Number.isNaN(field.value)
+                                    ? field.value
+                                    : ""
+                                }
+                                onChange={(e) =>
+                                  field.onChange(Number(e.target.value))
+                                }
+                              />
+                            </FormControl>
+                            <p className="text-xs text-muted-foreground">
+                              {timePerQuestionVal > 0
+                                ? `Total Duration: ${totalDurationMinutes} min (${Math.round(timePerQuestionVal * 60)}s/Q • auto-advances)`
+                                : "Enter minutes per question (e.g. 0.5, 1, 1.5)."}
+                            </p>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
                   </CardContent>
                 </Card>
 

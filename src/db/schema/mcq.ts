@@ -50,6 +50,7 @@ export const mcqExams = pgTable("mcq_exams", {
   startTime: timestamp("start_time").notNull(),
   endTime: timestamp("end_time").notNull(),
   durationMinutes: integer("duration_minutes").notNull(),
+  timePerQuestionMinutes: doublePrecision("time_per_question_minutes"),
   questionCount: integer("question_count").notNull(),
   marksPerQuestion: doublePrecision("marks_per_question").default(1).notNull(),
   shuffleMode: mcqShuffleModeEnum("shuffle_mode").default("both").notNull(),

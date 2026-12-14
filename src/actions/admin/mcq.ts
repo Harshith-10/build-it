@@ -37,7 +37,8 @@ export type UpsertMcqExamInput = {
   description?: string | null;
   startTime: string;
   endTime: string;
-  durationMinutes: number;
+  durationMinutes?: number;
+  timePerQuestionMinutes: number;
   questionCount: number;
   marksPerQuestion: number;
   shuffleMode: McqShuffleMode;
@@ -197,6 +198,7 @@ export async function getMcqExams({
       startTime: effectiveStart,
       endTime: effectiveEnd,
       durationMinutes: row.durationMinutes,
+      timePerQuestionMinutes: row.timePerQuestionMinutes,
       questionCount: row.questionCount,
       marksPerQuestion: row.marksPerQuestion,
       totalMarks: Number((row.questionCount * row.marksPerQuestion).toFixed(2)),
@@ -287,6 +289,7 @@ export async function getMcqExamById(examId: string) {
     startTime: exam.startTime,
     endTime: exam.endTime,
     durationMinutes: exam.durationMinutes,
+    timePerQuestionMinutes: exam.timePerQuestionMinutes,
     questionCount: exam.questionCount,
     marksPerQuestion: exam.marksPerQuestion,
     totalMarks: Number((exam.questionCount * exam.marksPerQuestion).toFixed(2)),
@@ -348,8 +351,12 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
   if (endTime <= startTime) {
     return { success: false, error: "End time must be after start time." };
   }
-  if (input.durationMinutes < 1) {
-    return { success: false, error: "Duration must be at least 1 minute." };
+  const timePerQuestionMinutes = Number(input.timePerQuestionMinutes);
+  if (!Number.isFinite(timePerQuestionMinutes) || timePerQuestionMinutes <= 0) {
+    return {
+      success: false,
+      error: "Time per question must be greater than 0 minutes.",
+    };
   }
   if (input.questionCount < 1) {
     return {
@@ -357,6 +364,10 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
       error: "Number of questions must be at least 1.",
     };
   }
+  const durationMinutes = Math.max(
+    1,
+    Math.ceil(input.questionCount * timePerQuestionMinutes),
+  );
   if (input.marksPerQuestion <= 0) {
     return {
       success: false,
@@ -443,7 +454,8 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
             description: input.description?.trim() || null,
             startTime,
             endTime,
-            durationMinutes: input.durationMinutes,
+            durationMinutes,
+            timePerQuestionMinutes,
             questionCount: input.questionCount,
             marksPerQuestion: input.marksPerQuestion,
             shuffleMode: input.shuffleMode,
@@ -524,7 +536,8 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
           description: input.description?.trim() || null,
           startTime,
           endTime,
-          durationMinutes: input.durationMinutes,
+          durationMinutes,
+          timePerQuestionMinutes,
           questionCount: input.questionCount,
           marksPerQuestion: input.marksPerQuestion,
           shuffleMode: input.shuffleMode,

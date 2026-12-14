@@ -9,4 +9,3 @@ export * from "./mcq";
 export * from "./question-collections";
 export * from "./questions";
 export * from "./tickets";
-export * from "./mcq";

@@ -32,6 +32,7 @@ export default async function AdminEditMcqPage({
           startTime: exam.startTime,
           endTime: exam.endTime,
           durationMinutes: exam.durationMinutes,
+          timePerQuestionMinutes: exam.timePerQuestionMinutes,
           questionCount: exam.questionCount,
           marksPerQuestion: exam.marksPerQuestion,
           shuffleMode: exam.shuffleMode as McqShuffleMode,

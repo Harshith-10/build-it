@@ -172,6 +172,14 @@ export function McqExamDetailsView({
                 {formatMcqShuffleMode(exam.shuffleMode)}
               </Badge>
             </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Time / Question</span>
+              <span className="font-medium">
+                {exam.timePerQuestionMinutes
+                  ? `${exam.timePerQuestionMinutes} min (auto-advance)`
+                  : `${Number((exam.durationMinutes / Math.max(1, exam.questionCount)).toFixed(2))} min`}
+              </span>
+            </div>
           </CardContent>
         </Card>
 
