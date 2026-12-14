@@ -1,0 +1,521 @@
+"use client";
+
+import {
+  Bookmark,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Loader2,
+  LogOut,
+  ShieldCheck,
+} from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import {
+  checkMcqAttendanceStatus,
+  finishMcqAttempt,
+  getMcqTimingSnapshot,
+  saveMcqAnswer,
+} from "@/actions/student/mcq";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import type { McqOptionKey } from "@/db/schema/mcq";
+import type { ExamTimingSnapshot } from "@/lib/exam";
+import { cn } from "@/lib/utils";
+import { McqMarkdown } from "./mcq-markdown";
+
+export interface McqSessionQuestion {
+  questionId: string;
+  questionText: string;
+  options: Array<{
+    canonicalKey: McqOptionKey;
+    displayLabel: string; // "A", "B", "C", "D"
+    text: string;
+  }>;
+  initialSelectedOption: McqOptionKey | null;
+  initialMarkedForReview: boolean;
+}
+
+interface McqSessionShellProps {
+  examId: string;
+  examTitle: string;
+  marksPerQuestion: number;
+  attemptId: string;
+  user: {
+    name: string;
+    image?: string | null;
+  };
+  timingSnapshot: ExamTimingSnapshot;
+  questions: McqSessionQuestion[];
+}
+
+function formatCountdown(ms: number): string {
+  const safeMs = Math.max(0, ms);
+  const hours = Math.floor(safeMs / (1000 * 60 * 60));
+  const minutes = Math.floor((safeMs % (1000 * 60 * 60)) / (1000 * 60));
+  const seconds = Math.floor((safeMs % (1000 * 60)) / 1000);
+
+  return `${hours.toString().padStart(2, "0")}:${minutes
+    .toString()
+    .padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+}
+
+export function McqSessionShell({
+  examId,
+  examTitle,
+  marksPerQuestion,
+  attemptId,
+  user,
+  timingSnapshot,
+  questions,
+}: McqSessionShellProps) {
+  const router = useRouter();
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [answers, setAnswers] = useState<Record<string, McqOptionKey | null>>(
+    () => {
+      const map: Record<string, McqOptionKey | null> = {};
+      for (const q of questions) {
+        map[q.questionId] = q.initialSelectedOption;
+      }
+      return map;
+    },
+  );
+  const [markedMap, setMarkedMap] = useState<Record<string, boolean>>(() => {
+    const map: Record<string, boolean> = {};
+    for (const q of questions) {
+      map[q.questionId] = q.initialMarkedForReview;
+    }
+    return map;
+  });
+
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">(
+    "saved",
+  );
+  const [timing, setTiming] = useState(timingSnapshot);
+  const [serverOffsetMs, setServerOffsetMs] = useState(
+    timingSnapshot.serverNowMs - Date.now(),
+  );
+  const [syncedNowMs, setSyncedNowMs] = useState(
+    Date.now() + (timingSnapshot.serverNowMs - Date.now()),
+  );
+  const [isFinishing, setIsFinishing] = useState(false);
+  const [hasAutoSubmitted, setHasAutoSubmitted] = useState(false);
+  const [showSubmitDialog, setShowSubmitDialog] = useState(false);
+
+  useEffect(() => {
+    setSyncedNowMs(Date.now() + serverOffsetMs);
+    const interval = setInterval(() => {
+      setSyncedNowMs(Date.now() + serverOffsetMs);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [serverOffsetMs]);
+
+  useEffect(() => {
+    let disposed = false;
+    const syncTiming = async () => {
+      const res = await getMcqTimingSnapshot(attemptId);
+      if (!disposed && res.success && res.timing) {
+        setTiming(res.timing);
+        setServerOffsetMs(res.timing.serverNowMs - Date.now());
+      }
+    };
+    const interval = setInterval(syncTiming, 60000);
+    return () => {
+      disposed = true;
+      clearInterval(interval);
+    };
+  }, [attemptId]);
+
+  useEffect(() => {
+    let disposed = false;
+    const checkAttendance = async () => {
+      const res = await checkMcqAttendanceStatus(attemptId);
+      if (!disposed && res.locked) {
+        window.location.assign(`/mcq/${examId}/onboarding`);
+      }
+    };
+    const initial = setTimeout(checkAttendance, 15000);
+    const interval = setInterval(checkAttendance, 30000);
+    return () => {
+      disposed = true;
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
+  }, [attemptId, examId]);
+
+  const submitExam = useCallback(
+    async (force = false) => {
+      if (isFinishing) return;
+      setIsFinishing(true);
+      toast.info(
+        force ? "Time's up! Submitting MCQ exam..." : "Submitting exam...",
+      );
+
+      const res = await finishMcqAttempt({
+        attemptId,
+        source: force ? "auto" : "manual",
+      });
+
+      if (res.success && res.redirectPath) {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen().catch(() => {});
+        }
+        toast.success("MCQ exam submitted successfully.");
+        router.push(res.redirectPath);
+      } else {
+        toast.error(res.error || "Failed to submit exam");
+        setIsFinishing(false);
+        if (force) setHasAutoSubmitted(false);
+      }
+    },
+    [attemptId, isFinishing, router],
+  );
+
+  const hardDeadlineReached = syncedNowMs >= timing.deadlineMs;
+  const timeLeft = formatCountdown(timing.deadlineMs - syncedNowMs);
+
+  useEffect(() => {
+    if (!hardDeadlineReached || hasAutoSubmitted) return;
+    setHasAutoSubmitted(true);
+    submitExam(true);
+  }, [hardDeadlineReached, hasAutoSubmitted, submitExam]);
+
+  const currentQuestion = questions[currentIndex];
+  if (!currentQuestion) return null;
+
+  const selectedOption = answers[currentQuestion.questionId] ?? null;
+  const isMarked = Boolean(markedMap[currentQuestion.questionId]);
+
+  const answeredCount = questions.filter(
+    (q) =>
+      answers[q.questionId] !== null && answers[q.questionId] !== undefined,
+  ).length;
+  const markedCount = questions.filter((q) => markedMap[q.questionId]).length;
+
+  const persistAnswer = async (
+    questionId: string,
+    nextOption: McqOptionKey | null,
+    nextMarked?: boolean,
+  ) => {
+    setSaveState("saving");
+    const res = await saveMcqAnswer({
+      attemptId,
+      questionId,
+      selectedOption: nextOption,
+      markedForReview: nextMarked,
+    });
+    if (!res.success) {
+      toast.error(res.error || "Failed to save response");
+    }
+    setSaveState("saved");
+  };
+
+  const handleSelectOption = (canonicalKey: McqOptionKey | null) => {
+    const qId = currentQuestion.questionId;
+    setAnswers((prev) => ({ ...prev, [qId]: canonicalKey }));
+    void persistAnswer(qId, canonicalKey);
+  };
+
+  const handleToggleMark = () => {
+    const qId = currentQuestion.questionId;
+    const nextMarked = !isMarked;
+    setMarkedMap((prev) => ({ ...prev, [qId]: nextMarked }));
+    void persistAnswer(qId, answers[qId] ?? null, nextMarked);
+  };
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-background">
+      {/* Top Bar */}
+      <header className="relative flex w-full items-center justify-between border-b bg-card px-4 py-2.5 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="text-sm sm:text-base font-semibold truncate">
+            {examTitle}
+          </h1>
+          <Badge
+            variant="outline"
+            className="hidden md:inline-flex gap-1 text-xs"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+            Fullscreen Proctored
+          </Badge>
+          <Badge variant="secondary" className="text-xs gap-1">
+            {saveState === "saving" ? (
+              <>
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Saving...
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                Auto-saved
+              </>
+            )}
+          </Badge>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          <div
+            className={cn(
+              "flex items-center gap-2 rounded-md border bg-muted/50 px-3 py-1.5 font-mono text-sm font-semibold",
+              hardDeadlineReached && "text-destructive border-destructive/50",
+            )}
+          >
+            <Clock className="h-4 w-4 text-muted-foreground" />
+            <span>{timeLeft}</span>
+          </div>
+
+          <Button
+            variant="destructive"
+            size="sm"
+            className="gap-1.5"
+            onClick={() => setShowSubmitDialog(true)}
+            disabled={isFinishing}
+          >
+            <LogOut className="h-4 w-4" />
+            <span className="hidden sm:inline">
+              {isFinishing ? "Submitting..." : "Submit Exam"}
+            </span>
+          </Button>
+
+          <div className="hidden lg:flex items-center gap-2 border-l pl-3">
+            <div className="text-right">
+              <p className="text-xs font-medium leading-none">{user.name}</p>
+              <p className="text-[11px] text-muted-foreground">Student</p>
+            </div>
+            <Avatar className="h-7 w-7">
+              <AvatarImage src={user.image ?? undefined} alt={user.name} />
+              <AvatarFallback>{user.name.charAt(0)}</AvatarFallback>
+            </Avatar>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+        {/* Question & Options Panel */}
+        <div className="lg:col-span-9 flex flex-col min-h-0 overflow-hidden">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b">
+              <div className="flex items-center gap-2.5">
+                <span className="text-base font-bold">
+                  Question {currentIndex + 1} of {questions.length}
+                </span>
+                <Badge variant="outline" className="text-xs">
+                  {marksPerQuestion} Mark{marksPerQuestion === 1 ? "" : "s"} •
+                  No Negative Marking
+                </Badge>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant={isMarked ? "default" : "outline"}
+                className={cn(
+                  "gap-1.5 text-xs",
+                  isMarked &&
+                    "bg-amber-500 hover:bg-amber-600 text-black border-transparent",
+                )}
+                onClick={handleToggleMark}
+              >
+                <Bookmark className="h-3.5 w-3.5" />
+                {isMarked ? "Marked for Review" : "Mark for Review"}
+              </Button>
+            </div>
+
+            {/* Question Prompt */}
+            <div className="rounded-xl border bg-card p-4 sm:p-5">
+              <McqMarkdown content={currentQuestion.questionText} />
+            </div>
+
+            {/* Options A-D */}
+            <div className="space-y-2.5">
+              {currentQuestion.options.map((opt) => {
+                const isSelected = selectedOption === opt.canonicalKey;
+                return (
+                  <button
+                    key={opt.canonicalKey}
+                    type="button"
+                    onClick={() => handleSelectOption(opt.canonicalKey)}
+                    className={cn(
+                      "w-full text-left rounded-xl border p-3.5 sm:p-4 flex items-start gap-3.5 transition-all cursor-pointer",
+                      isSelected
+                        ? "border-primary bg-primary/10 ring-1 ring-primary"
+                        : "bg-card hover:bg-muted/40 border-border",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-bold mt-0.5",
+                        isSelected
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "bg-background text-muted-foreground",
+                      )}
+                    >
+                      {opt.displayLabel}
+                    </span>
+                    <div className="flex-1 min-w-0 text-sm">
+                      <McqMarkdown content={opt.text} />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bottom Navigation Bar */}
+          <div className="border-t bg-card px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={currentIndex === 0}
+              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+              className="gap-1"
+            >
+              <ChevronLeft className="h-4 w-4" />
+              Previous
+            </Button>
+
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={selectedOption === null}
+                onClick={() => handleSelectOption(null)}
+              >
+                Clear Response
+              </Button>
+
+              {currentIndex < questions.length - 1 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    setCurrentIndex((i) =>
+                      Math.min(questions.length - 1, i + 1),
+                    )
+                  }
+                  className="gap-1"
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setShowSubmitDialog(true)}
+                >
+                  Review &amp; Submit
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Question Palette Sidebar */}
+        <aside className="lg:col-span-3 border-t lg:border-t-0 lg:border-l bg-muted/20 p-4 flex flex-col gap-4 overflow-y-auto">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Question Palette
+            </h2>
+            <span className="text-xs text-muted-foreground">
+              {answeredCount}/{questions.length} answered
+            </span>
+          </div>
+
+          <div className="grid grid-cols-5 sm:grid-cols-8 lg:grid-cols-5 gap-2">
+            {questions.map((q, idx) => {
+              const isCurrent = idx === currentIndex;
+              const isAns =
+                answers[q.questionId] !== null &&
+                answers[q.questionId] !== undefined;
+              const isRev = Boolean(markedMap[q.questionId]);
+
+              return (
+                <button
+                  key={q.questionId}
+                  type="button"
+                  onClick={() => setCurrentIndex(idx)}
+                  className={cn(
+                    "h-9 rounded-md font-mono text-xs font-semibold transition-all cursor-pointer border",
+                    isCurrent && "ring-2 ring-primary ring-offset-1",
+                    isRev
+                      ? "bg-amber-500 text-black border-amber-500"
+                      : isAns
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : isCurrent
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "bg-background hover:bg-muted border-border text-foreground",
+                  )}
+                >
+                  {idx + 1}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 pt-3 border-t text-xs text-muted-foreground">
+            <div className="flex items-center gap-2">
+              <span className="h-3 w-3 rounded bg-emerald-600 inline-block" />
+              Answered ({answeredCount})
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="h-3 w-3 rounded bg-amber-500 inline-block" />
+              Review ({markedCount})
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="h-3 w-3 rounded bg-primary inline-block" />
+              Current
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="h-3 w-3 rounded border bg-background inline-block" />
+              Unanswered ({questions.length - answeredCount})
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      {/* Submit Confirmation */}
+      <AlertDialog open={showSubmitDialog} onOpenChange={setShowSubmitDialog}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Submit MCQ Examination?</AlertDialogTitle>
+            <AlertDialogDescription>
+              You have answered{" "}
+              <strong>
+                {answeredCount} of {questions.length}
+              </strong>{" "}
+              questions ({questions.length - answeredCount} unanswered). Once
+              submitted, you cannot change your answers.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Continue Exam</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setShowSubmitDialog(false);
+                void submitExam(false);
+              }}
+            >
+              Confirm Submit
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

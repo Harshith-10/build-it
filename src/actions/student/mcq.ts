@@ -1,0 +1,638 @@
+"use server";
+
+import { and, eq, inArray } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { db } from "@/db";
+import { userGroupMembers } from "@/db/schema/groups";
+import {
+  type McqOptionKey,
+  mcqAttemptAnswers,
+  mcqAttempts,
+  mcqExamAttendance,
+  mcqExamGroups,
+  mcqExams,
+  mcqMalpracticeEvents,
+  mcqQuestions,
+} from "@/db/schema/mcq";
+import { auth } from "@/lib/auth";
+import {
+  buildAssignedMcqSlots,
+  buildMcqTimingSnapshot,
+  deriveMcqExamStatus,
+  type McqShuffleMode,
+} from "@/lib/mcq";
+
+const MAX_MALPRACTICE_LIMIT = 3;
+
+function isLinuxRequest(requestHeaders: Headers) {
+  const platformHeader = requestHeaders.get("sec-ch-ua-platform") ?? "";
+  const userAgent = requestHeaders.get("user-agent") ?? "";
+  return /linux/i.test(platformHeader) || /linux/i.test(userAgent);
+}
+
+async function requireStudentSession() {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+  if (!session?.user) {
+    redirect("/auth/sign-in");
+  }
+  if (session.user.role !== "student") {
+    redirect("/redirect");
+  }
+  return session;
+}
+
+export async function resolveStudentMcqWindow(examId: string, userId: string) {
+  const [exam, memberships] = await Promise.all([
+    db.query.mcqExams.findFirst({
+      where: eq(mcqExams.id, examId),
+      with: {
+        groups: true,
+      },
+    }),
+    db.query.userGroupMembers.findMany({
+      where: eq(userGroupMembers.userId, userId),
+      columns: { groupId: true },
+    }),
+  ]);
+
+  if (!exam) return null;
+
+  const userGroupIds = new Set(memberships.map((m) => m.groupId));
+  const matchingGroups = exam.groups.filter((g) => userGroupIds.has(g.groupId));
+  if (matchingGroups.length === 0) return null;
+
+  const now = new Date();
+  const activeSlot = matchingGroups.find((g) => {
+    const start = g.startTime ?? exam.startTime;
+    const end = g.endTime ?? exam.endTime;
+    return now >= start && now <= end;
+  });
+
+  const targetSlot = activeSlot ?? matchingGroups[0];
+  const effectiveStart = targetSlot.startTime ?? exam.startTime;
+  const effectiveEnd = targetSlot.endTime ?? exam.endTime;
+
+  return {
+    exam,
+    effectiveStart,
+    effectiveEnd,
+    matchingGroups,
+  };
+}
+
+export async function getStudentMcqExams() {
+  const session = await requireStudentSession();
+  const userId = session.user.id;
+
+  const memberships = await db.query.userGroupMembers.findMany({
+    where: eq(userGroupMembers.userId, userId),
+    columns: { groupId: true },
+  });
+  const userGroupIds = memberships.map((m) => m.groupId);
+  if (userGroupIds.length === 0) {
+    return [];
+  }
+
+  const assignedGroupRows = await db.query.mcqExamGroups.findMany({
+    where: inArray(mcqExamGroups.groupId, userGroupIds),
+    columns: { examId: true },
+  });
+  const examIds = Array.from(new Set(assignedGroupRows.map((r) => r.examId)));
+  if (examIds.length === 0) {
+    return [];
+  }
+
+  const [examsList, userAttempts, attendanceRows] = await Promise.all([
+    db.query.mcqExams.findMany({
+      where: inArray(mcqExams.id, examIds),
+      orderBy: (e, { asc }) => [asc(e.startTime)],
+      with: {
+        groups: {
+          where: inArray(mcqExamGroups.groupId, userGroupIds),
+          with: {
+            group: { columns: { id: true, name: true } },
+          },
+        },
+      },
+    }),
+    db.query.mcqAttempts.findMany({
+      where: and(
+        eq(mcqAttempts.userId, userId),
+        inArray(mcqAttempts.examId, examIds),
+      ),
+    }),
+    db.query.mcqExamAttendance.findMany({
+      where: and(
+        eq(mcqExamAttendance.userId, userId),
+        inArray(mcqExamAttendance.examId, examIds),
+      ),
+    }),
+  ]);
+
+  const attemptMap = new Map(userAttempts.map((a) => [a.examId, a]));
+  const attendanceMap = new Map(attendanceRows.map((a) => [a.examId, a]));
+  const now = new Date();
+
+  return examsList.map((exam) => {
+    const activeSlot = exam.groups.find((g) => {
+      const start = g.startTime ?? exam.startTime;
+      const end = g.endTime ?? exam.endTime;
+      return now >= start && now <= end;
+    });
+    const targetSlot = activeSlot ?? exam.groups[0];
+    const effectiveStart = targetSlot?.startTime ?? exam.startTime;
+    const effectiveEnd = targetSlot?.endTime ?? exam.endTime;
+    const status = deriveMcqExamStatus(effectiveStart, effectiveEnd, now);
+
+    const attempt = attemptMap.get(exam.id);
+    const attendance = attendanceMap.get(exam.id);
+    const attendanceLocked =
+      exam.attendancePosted && Boolean(attendance && !attendance.present);
+
+    return {
+      id: exam.id,
+      title: exam.title,
+      description: exam.description,
+      durationMinutes: exam.durationMinutes,
+      questionCount: exam.questionCount,
+      marksPerQuestion: exam.marksPerQuestion,
+      totalMarks: Number(
+        (exam.questionCount * exam.marksPerQuestion).toFixed(2),
+      ),
+      effectiveStart,
+      effectiveEnd,
+      computedStatus: status,
+      sectionNames: exam.groups.map((g) => g.group.name),
+      attemptStatus: attempt?.status ?? "not_started",
+      score: attempt?.score ?? null,
+      isTerminated: attempt?.isTerminated ?? false,
+      attendanceLocked,
+    };
+  });
+}
+
+export async function initializeMcqAttempt(examId: string): Promise<{
+  success: boolean;
+  attemptId?: string;
+  alreadyCompleted?: boolean;
+  locked?: boolean;
+  redirectPath?: string;
+  error?: string;
+}> {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+  if (!session?.user) {
+    return { success: false, error: "Unauthorized" };
+  }
+  const userId = session.user.id;
+
+  const resolved = await resolveStudentMcqWindow(examId, userId);
+  if (!resolved) {
+    return {
+      success: false,
+      error: "You are not assigned to this MCQ examination.",
+    };
+  }
+
+  const { exam, effectiveStart, effectiveEnd } = resolved;
+
+  if (exam.attendancePosted) {
+    const attendance = await db.query.mcqExamAttendance.findFirst({
+      where: and(
+        eq(mcqExamAttendance.examId, examId),
+        eq(mcqExamAttendance.userId, userId),
+      ),
+    });
+    if (attendance && !attendance.present) {
+      return {
+        success: false,
+        locked: true,
+        error:
+          "Attendance has been posted and you were marked absent for this exam.",
+      };
+    }
+  }
+
+  const existing = await db.query.mcqAttempts.findFirst({
+    where: and(eq(mcqAttempts.examId, examId), eq(mcqAttempts.userId, userId)),
+  });
+
+  if (existing) {
+    if (existing.status === "completed") {
+      return {
+        success: true,
+        alreadyCompleted: true,
+        redirectPath: `/mcq/${examId}/results`,
+      };
+    }
+    return { success: true, attemptId: existing.id };
+  }
+
+  const now = new Date();
+  if (now < effectiveStart) {
+    return { success: false, error: "This exam has not started yet." };
+  }
+  if (now > effectiveEnd) {
+    return { success: false, error: "This exam window has already ended." };
+  }
+
+  const pool = await db.query.mcqQuestions.findMany({
+    where: eq(mcqQuestions.examId, examId),
+    columns: { id: true, questionOrder: true },
+  });
+
+  if (pool.length === 0) {
+    return {
+      success: false,
+      error: "No questions available in this exam.",
+    };
+  }
+
+  const assignedQuestions = buildAssignedMcqSlots(
+    pool,
+    exam.questionCount,
+    exam.shuffleMode as McqShuffleMode,
+  );
+
+  const [created] = await db
+    .insert(mcqAttempts)
+    .values({
+      examId,
+      userId,
+      assignedQuestions,
+      status: "in_progress",
+      startedAt: now,
+    })
+    .returning({ id: mcqAttempts.id });
+
+  revalidatePath(`/mcq`);
+  return { success: true, attemptId: created.id };
+}
+
+export async function saveMcqAnswer({
+  attemptId,
+  questionId,
+  selectedOption,
+  markedForReview,
+}: {
+  attemptId: string;
+  questionId: string;
+  selectedOption?: McqOptionKey | null;
+  markedForReview?: boolean;
+}): Promise<{ success: boolean; error?: string }> {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+  if (!session?.user) {
+    return { success: false, error: "Unauthorized" };
+  }
+
+  const attempt = await db.query.mcqAttempts.findFirst({
+    where: eq(mcqAttempts.id, attemptId),
+    with: {
+      exam: {
+        columns: { durationMinutes: true },
+      },
+    },
+  });
+
+  if (!attempt || attempt.userId !== session.user.id) {
+    return { success: false, error: "Attempt not found." };
+  }
+  if (attempt.status === "completed" || attempt.isTerminated) {
+    return { success: false, error: "Exam already submitted." };
+  }
+
+  const timing = buildMcqTimingSnapshot({
+    startedAt: attempt.startedAt,
+    durationMinutes: attempt.exam.durationMinutes,
+  });
+  if (timing?.phase === "expired") {
+    return { success: false, error: "Exam time has expired." };
+  }
+
+  const validSlot = attempt.assignedQuestions.some(
+    (s) => s.questionId === questionId,
+  );
+  if (!validSlot) {
+    return { success: false, error: "Question not part of this attempt." };
+  }
+
+  const existingAnswer = await db.query.mcqAttemptAnswers.findFirst({
+    where: and(
+      eq(mcqAttemptAnswers.attemptId, attemptId),
+      eq(mcqAttemptAnswers.questionId, questionId),
+    ),
+  });
+
+  const nextSelected =
+    selectedOption !== undefined
+      ? selectedOption
+      : (existingAnswer?.selectedOption ?? null);
+  const nextMarked =
+    markedForReview !== undefined
+      ? markedForReview
+      : (existingAnswer?.markedForReview ?? false);
+
+  await db
+    .insert(mcqAttemptAnswers)
+    .values({
+      attemptId,
+      questionId,
+      selectedOption: nextSelected,
+      markedForReview: nextMarked,
+    })
+    .onConflictDoUpdate({
+      target: [mcqAttemptAnswers.attemptId, mcqAttemptAnswers.questionId],
+      set: {
+        selectedOption: nextSelected,
+        markedForReview: nextMarked,
+        updatedAt: new Date(),
+      },
+    });
+
+  return { success: true };
+}
+
+export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
+  const attempt = await db.query.mcqAttempts.findFirst({
+    where: eq(mcqAttempts.id, attemptId),
+    with: {
+      exam: true,
+      answers: true,
+    },
+  });
+
+  if (!attempt) return null;
+  if (attempt.status === "completed") {
+    return attempt;
+  }
+
+  if (attempt.isTerminated) {
+    const [updated] = await db
+      .update(mcqAttempts)
+      .set({
+        status: "completed",
+        score: 0,
+        correctCount: 0,
+        completedAt: new Date(),
+      })
+      .where(eq(mcqAttempts.id, attemptId))
+      .returning();
+    return updated;
+  }
+
+  const assignedIds = attempt.assignedQuestions.map((s) => s.questionId);
+  const questionRows =
+    assignedIds.length > 0
+      ? await db.query.mcqQuestions.findMany({
+          where: inArray(mcqQuestions.id, assignedIds),
+          columns: { id: true, correctOption: true },
+        })
+      : [];
+
+  const correctMap = new Map(questionRows.map((q) => [q.id, q.correctOption]));
+  const answerMap = new Map(
+    attempt.answers.map((a) => [a.questionId, a.selectedOption]),
+  );
+
+  let correctCount = 0;
+  for (const slot of attempt.assignedQuestions) {
+    const selected = answerMap.get(slot.questionId);
+    const correct = correctMap.get(slot.questionId);
+    if (selected && correct && selected === correct) {
+      correctCount += 1;
+    }
+  }
+
+  const score = Number(
+    (correctCount * attempt.exam.marksPerQuestion).toFixed(2),
+  );
+
+  const [updated] = await db
+    .update(mcqAttempts)
+    .set({
+      status: "completed",
+      correctCount,
+      score,
+      completedAt: new Date(),
+    })
+    .where(eq(mcqAttempts.id, attemptId))
+    .returning();
+
+  return updated;
+}
+
+export async function finishMcqAttempt({
+  attemptId,
+}: {
+  attemptId: string;
+  source?: "manual" | "auto";
+}): Promise<{
+  success: boolean;
+  redirectPath?: string;
+  error?: string;
+}> {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+  if (!session?.user) {
+    return { success: false, error: "Unauthorized" };
+  }
+
+  const attempt = await db.query.mcqAttempts.findFirst({
+    where: eq(mcqAttempts.id, attemptId),
+  });
+  if (!attempt || attempt.userId !== session.user.id) {
+    return { success: false, error: "Attempt not found." };
+  }
+
+  if (attempt.status === "completed") {
+    return {
+      success: true,
+      redirectPath: `/mcq/${attempt.examId}/results`,
+    };
+  }
+
+  await gradeAndFinalizeMcqAttempt(attemptId);
+  revalidatePath("/mcq");
+  revalidatePath(`/mcq/${attempt.examId}/results`);
+
+  return {
+    success: true,
+    redirectPath: `/mcq/${attempt.examId}/results`,
+  };
+}
+
+export async function recordMcqMalpractice({
+  attemptId,
+  type,
+  details,
+  isSevere = true,
+}: {
+  attemptId: string;
+  type: string;
+  details?: string;
+  isSevere?: boolean;
+}) {
+  const requestHeaders = await headers();
+  if (isLinuxRequest(requestHeaders)) {
+    return {
+      success: true,
+      terminated: false,
+      warningsLeft: MAX_MALPRACTICE_LIMIT,
+      ignored: true,
+    };
+  }
+
+  const session = await auth.api.getSession({
+    headers: requestHeaders,
+  });
+  if (!session?.user) {
+    return { success: false, terminated: false, warningsLeft: 0 };
+  }
+
+  const attempt = await db.query.mcqAttempts.findFirst({
+    where: eq(mcqAttempts.id, attemptId),
+  });
+  if (!attempt || attempt.userId !== session.user.id) {
+    return { success: false, terminated: false, warningsLeft: 0 };
+  }
+  if (attempt.status === "completed" || attempt.isTerminated) {
+    return {
+      success: true,
+      terminated: true,
+      warningsLeft: 0,
+      redirectPath: `/mcq/${attempt.examId}/results`,
+    };
+  }
+
+  await db.insert(mcqMalpracticeEvents).values({
+    attemptId,
+    type,
+    details,
+  });
+
+  if (!isSevere) {
+    return {
+      success: true,
+      terminated: false,
+      warningsLeft: Math.max(
+        0,
+        MAX_MALPRACTICE_LIMIT - attempt.malpracticeCount,
+      ),
+    };
+  }
+
+  const nextCount = attempt.malpracticeCount + 1;
+  const shouldTerminate = nextCount >= MAX_MALPRACTICE_LIMIT;
+
+  await db
+    .update(mcqAttempts)
+    .set({
+      malpracticeCount: nextCount,
+      isTerminated: shouldTerminate,
+      ...(shouldTerminate
+        ? {
+            status: "completed",
+            score: 0,
+            correctCount: 0,
+            completedAt: new Date(),
+          }
+        : {}),
+    })
+    .where(eq(mcqAttempts.id, attemptId));
+
+  if (shouldTerminate) {
+    revalidatePath("/mcq");
+    revalidatePath(`/mcq/${attempt.examId}/results`);
+  }
+
+  return {
+    success: true,
+    terminated: shouldTerminate,
+    warningsLeft: Math.max(0, MAX_MALPRACTICE_LIMIT - nextCount),
+    redirectPath: shouldTerminate
+      ? `/mcq/${attempt.examId}/results`
+      : undefined,
+  };
+}
+
+export async function getMcqTimingSnapshot(attemptId: string) {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+  if (!session?.user) {
+    return { success: false as const, error: "Unauthorized" };
+  }
+
+  const attempt = await db.query.mcqAttempts.findFirst({
+    where: eq(mcqAttempts.id, attemptId),
+    with: {
+      exam: {
+        columns: { durationMinutes: true, endTime: true },
+      },
+    },
+  });
+  if (!attempt || attempt.userId !== session.user.id) {
+    return { success: false as const, error: "Attempt not found" };
+  }
+
+  const resolved = await resolveStudentMcqWindow(
+    attempt.examId,
+    session.user.id,
+  );
+  const timing = buildMcqTimingSnapshot({
+    startedAt: attempt.startedAt ?? new Date(),
+    durationMinutes: attempt.exam.durationMinutes,
+    windowEndTime: resolved?.effectiveEnd ?? attempt.exam.endTime,
+  });
+
+  return {
+    success: true as const,
+    timing,
+  };
+}
+
+export async function checkMcqAttendanceStatus(attemptId: string) {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+  if (!session?.user) {
+    return { locked: false };
+  }
+
+  const attempt = await db.query.mcqAttempts.findFirst({
+    where: eq(mcqAttempts.id, attemptId),
+    with: {
+      exam: {
+        columns: { id: true, attendancePosted: true },
+      },
+    },
+  });
+
+  if (!attempt || attempt.userId !== session.user.id) {
+    return { locked: false };
+  }
+
+  if (!attempt.exam.attendancePosted) {
+    return { locked: false, examId: attempt.exam.id };
+  }
+
+  const attendance = await db.query.mcqExamAttendance.findFirst({
+    where: and(
+      eq(mcqExamAttendance.examId, attempt.exam.id),
+      eq(mcqExamAttendance.userId, session.user.id),
+    ),
+  });
+
+  return {
+    locked: Boolean(attendance && !attendance.present),
+    examId: attempt.exam.id,
+  };
+}
