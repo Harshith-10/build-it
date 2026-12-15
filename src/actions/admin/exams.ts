@@ -1351,6 +1351,14 @@ export async function exportExamLogsToExcel(examId: string): Promise<{
 
     const selectedExam = await db.query.exams.findFirst({
       where: eq(exams.id, examId),
+      with: {
+        lab: true,
+        groups: {
+          with: {
+            group: { columns: { id: true, name: true } },
+          },
+        },
+      },
     });
     if (!selectedExam) {
       return { success: false, error: "Exam not found" };
@@ -2011,6 +2019,14 @@ export async function exportExamRankingsToExcel(examId: string): Promise<{
 
     const selectedExam = await db.query.exams.findFirst({
       where: eq(exams.id, examId),
+      with: {
+        lab: true,
+        groups: {
+          with: {
+            group: { columns: { id: true, name: true } },
+          },
+        },
+      },
     });
     if (!selectedExam) {
       return { success: false, error: "Exam not found" };
@@ -2713,6 +2729,32 @@ const STANDARD_BRANCH_ORDER = [
   "AERO",
 ];
 
+function toRomanNumeral(value: number | string | null | undefined): string {
+  const n = typeof value === "string" ? parseInt(value.trim(), 10) : Number(value);
+  const romans: Record<number, string> = {
+    1: "I",
+    2: "II",
+    3: "III",
+    4: "IV",
+    5: "V",
+    6: "VI",
+    7: "VII",
+    8: "VIII",
+  };
+  return Number.isFinite(n) && romans[n] ? romans[n] : "";
+}
+
+function extractWeekNumber(title: string, description?: string | null): string | null {
+  const pattern = /\bweek\s*(?:no\.?\s*)?[:#-]?\s*(\d+)\b/i;
+  const fromTitle = title.match(pattern);
+  if (fromTitle?.[1]) return fromTitle[1];
+  if (description) {
+    const fromDesc = description.match(pattern);
+    if (fromDesc?.[1]) return fromDesc[1];
+  }
+  return null;
+}
+
 export type ExamCdcReportData = {
   exam: {
     id: string;
@@ -2724,6 +2766,10 @@ export type ExamCdcReportData = {
   role: "admin" | "faculty";
   scopeLabel: string;
   facultyName: string;
+  branchAndSection: string;
+  courseHeader: string;
+  resultHeader: string;
+  weekNo: string | null;
   topic: string;
   batch: string;
   totalAppeared: number;
@@ -2769,6 +2815,14 @@ export async function getExamCdcReportData(examId: string): Promise<{
 
     const selectedExam = await db.query.exams.findFirst({
       where: eq(exams.id, examId),
+      with: {
+        lab: true,
+        groups: {
+          with: {
+            group: { columns: { id: true, name: true } },
+          },
+        },
+      },
     });
     if (!selectedExam) {
       return { success: false, error: "Exam not found" };
@@ -2919,7 +2973,7 @@ export async function getExamCdcReportData(examId: string): Promise<{
       // Scale score down/up to 100
       const scaledScore = totalPossible > 0 ? (rawScore / totalPossible) * 100 : rawScore;
 
-      let badge = "-";
+      let badge = "";
       if (scaledScore >= 99.99 || rawScore >= totalPossible) {
         badge = "Excellence";
       } else if (scaledScore >= 90) {
@@ -3023,7 +3077,65 @@ export async function getExamCdcReportData(examId: string): Promise<{
     }
 
     const topic = selectedExam.description?.trim() || selectedExam.title;
-    const batch = scopeLabel;
+
+    // Resolve Branch and Section from assigned groups or student metadata
+    let branchAndSection = scopeLabel;
+    if (!isFaculty) {
+      const nonGlobalGroups = selectedExam.groups
+        .map((g) => g.group.name)
+        .filter((name) => {
+          const lower = name.trim().toLowerCase();
+          return lower !== "all" && lower !== "all users" && lower !== "all user";
+        });
+
+      if (nonGlobalGroups.length > 0) {
+        branchAndSection = nonGlobalGroups.join(", ");
+      } else if (assignmentsData.length > 0) {
+        const distinctBranches = Array.from(
+          new Set(assignmentsData.map((r) => r.user.branch?.trim()).filter(Boolean)),
+        );
+        const distinctSections = Array.from(
+          new Set(assignmentsData.map((r) => r.user.section?.trim()).filter(Boolean)),
+        );
+        if (distinctBranches.length === 1 && distinctSections.length === 1) {
+          branchAndSection = `${distinctBranches[0]} - ${distinctSections[0]}`;
+        } else if (distinctBranches.length === 1) {
+          branchAndSection = distinctBranches[0]!;
+        }
+      }
+    }
+
+    const batch = branchAndSection;
+
+    // Resolve dominant student semester if lab is not linked
+    const studentSemesters = Array.from(
+      new Set(assignmentsData.map((r) => r.user.semester?.trim()).filter(Boolean)),
+    );
+    const fallbackSem = studentSemesters.length === 1 ? studentSemesters[0] : null;
+    const romanSem = toRomanNumeral(selectedExam.lab?.semester ?? fallbackSem);
+
+    let courseHeader: string;
+    let resultHeader: string;
+    if (selectedExam.lab) {
+      const labName = selectedExam.lab.name.toUpperCase();
+      const labCode = selectedExam.lab.code ? ` (${selectedExam.lab.code.toUpperCase()})` : "";
+      const semPrefix =
+        romanSem && !/b\.?\s*tech|semester/i.test(labName)
+          ? `B.TECH ${romanSem} SEMESTER - `
+          : "";
+      courseHeader = `${semPrefix}${labName}${labCode}`;
+      resultHeader = selectedExam.title.toUpperCase();
+    } else {
+      const upperTitle = selectedExam.title.toUpperCase();
+      const semPrefix =
+        romanSem && !/b\.?\s*tech|semester/i.test(upperTitle)
+          ? `B.TECH ${romanSem} SEMESTER - `
+          : "";
+      courseHeader = `${semPrefix}${upperTitle}`;
+      resultHeader = "";
+    }
+
+    const weekNo = extractWeekNumber(selectedExam.title, selectedExam.description);
 
     return {
       success: true,
@@ -3038,6 +3150,10 @@ export async function getExamCdcReportData(examId: string): Promise<{
         role: isFaculty ? "faculty" : "admin",
         scopeLabel,
         facultyName,
+        branchAndSection,
+        courseHeader,
+        resultHeader,
+        weekNo,
         topic,
         batch,
         totalAppeared: students.length,
