@@ -22,6 +22,10 @@ import {
   buildMcqTimingSnapshot,
   deriveMcqExamStatus,
   type McqShuffleMode,
+  normalizeMcqSelectedOptions,
+  resolveCorrectOptions,
+  scoreMcqQuestion,
+  sortMcqOptions,
 } from "@/lib/mcq";
 
 const MAX_MALPRACTICE_LIMIT = 3;
@@ -243,7 +247,12 @@ export async function initializeMcqAttempt(examId: string): Promise<{
 
   const pool = await db.query.mcqQuestions.findMany({
     where: eq(mcqQuestions.examId, examId),
-    columns: { id: true, questionOrder: true },
+    columns: {
+      id: true,
+      questionOrder: true,
+      questionType: true,
+      correctOptions: true,
+    },
   });
 
   if (pool.length === 0) {
@@ -278,11 +287,13 @@ export async function saveMcqAnswer({
   attemptId,
   questionId,
   selectedOption,
+  selectedOptions,
   markedForReview,
 }: {
   attemptId: string;
   questionId: string;
   selectedOption?: McqOptionKey | null;
+  selectedOptions?: McqOptionKey[];
   markedForReview?: boolean;
 }): Promise<{ success: boolean; error?: string }> {
   const session = await auth.api.getSession({
@@ -323,17 +334,34 @@ export async function saveMcqAnswer({
     return { success: false, error: "Question not part of this attempt." };
   }
 
-  const existingAnswer = await db.query.mcqAttemptAnswers.findFirst({
-    where: and(
-      eq(mcqAttemptAnswers.attemptId, attemptId),
-      eq(mcqAttemptAnswers.questionId, questionId),
-    ),
-  });
+  const [existingAnswer, questionRow] = await Promise.all([
+    db.query.mcqAttemptAnswers.findFirst({
+      where: and(
+        eq(mcqAttemptAnswers.attemptId, attemptId),
+        eq(mcqAttemptAnswers.questionId, questionId),
+      ),
+    }),
+    db.query.mcqQuestions.findFirst({
+      where: eq(mcqQuestions.id, questionId),
+      columns: { questionType: true },
+    }),
+  ]);
 
-  const nextSelected =
-    selectedOption !== undefined
-      ? selectedOption
-      : (existingAnswer?.selectedOption ?? null);
+  let nextSelectedOptions: McqOptionKey[];
+  if (selectedOptions !== undefined) {
+    const sorted = sortMcqOptions(selectedOptions);
+    nextSelectedOptions =
+      questionRow?.questionType === "single" ? sorted.slice(0, 1) : sorted;
+  } else if (selectedOption !== undefined) {
+    nextSelectedOptions = selectedOption ? [selectedOption] : [];
+  } else {
+    nextSelectedOptions = normalizeMcqSelectedOptions(
+      existingAnswer?.selectedOptions,
+      existingAnswer?.selectedOption,
+    );
+  }
+
+  const nextSelected = nextSelectedOptions[0] ?? null;
   const nextMarked =
     markedForReview !== undefined
       ? markedForReview
@@ -345,12 +373,14 @@ export async function saveMcqAnswer({
       attemptId,
       questionId,
       selectedOption: nextSelected,
+      selectedOptions: nextSelectedOptions,
       markedForReview: nextMarked,
     })
     .onConflictDoUpdate({
       target: [mcqAttemptAnswers.attemptId, mcqAttemptAnswers.questionId],
       set: {
         selectedOption: nextSelected,
+        selectedOptions: nextSelectedOptions,
         markedForReview: nextMarked,
         updatedAt: new Date(),
       },
@@ -392,27 +422,36 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
     assignedIds.length > 0
       ? await db.query.mcqQuestions.findMany({
           where: inArray(mcqQuestions.id, assignedIds),
-          columns: { id: true, correctOption: true },
+          columns: { id: true, correctOption: true, correctOptions: true },
         })
       : [];
 
-  const correctMap = new Map(questionRows.map((q) => [q.id, q.correctOption]));
-  const answerMap = new Map(
-    attempt.answers.map((a) => [a.questionId, a.selectedOption]),
-  );
+  const questionMap = new Map(questionRows.map((q) => [q.id, q]));
+  const answerMap = new Map(attempt.answers.map((a) => [a.questionId, a]));
 
   let correctCount = 0;
+  let totalScore = 0;
   for (const slot of attempt.assignedQuestions) {
-    const selected = answerMap.get(slot.questionId);
-    const correct = correctMap.get(slot.questionId);
-    if (selected && correct && selected === correct) {
+    const q = questionMap.get(slot.questionId);
+    if (!q) continue;
+    const ans = answerMap.get(slot.questionId);
+    const correctOptions = resolveCorrectOptions(q);
+    const selectedOptions = normalizeMcqSelectedOptions(
+      ans?.selectedOptions,
+      ans?.selectedOption,
+    );
+    const scored = scoreMcqQuestion({
+      selectedOptions,
+      correctOptions,
+      marksPerQuestion: attempt.exam.marksPerQuestion,
+    });
+    totalScore += scored.earnedMarks;
+    if (scored.isFullyCorrect) {
       correctCount += 1;
     }
   }
 
-  const score = Number(
-    (correctCount * attempt.exam.marksPerQuestion).toFixed(2),
-  );
+  const score = Number(totalScore.toFixed(2));
 
   const [updated] = await db
     .update(mcqAttempts)

@@ -21,6 +21,7 @@ import {
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
 import { formatMcqShuffleMode } from "@/lib/mcq";
 import { McqScheduleSectionDialog } from "./mcq-schedule-section-dialog";
+import { McqUploadQuestionBankDialog } from "./mcq-upload-question-bank-dialog";
 
 function formatDate(value: Date | string | null | undefined) {
   if (!value) return "-";
@@ -47,12 +48,14 @@ export function McqExamDetailsView({
     startTime: Date | string;
     endTime: Date | string;
     durationMinutes: number;
+    timePerQuestionMinutes?: number | null;
     questionCount: number;
     marksPerQuestion: number;
     totalMarks: number;
     poolSize: number;
     shuffleMode: string;
     attendancePosted: boolean;
+    hasAttempts: boolean;
     canManage: boolean;
     questions: Array<{
       id: string;
@@ -62,7 +65,9 @@ export function McqExamDetailsView({
       optionB: string;
       optionC: string;
       optionD: string;
+      questionType?: string;
       correctOption: string;
+      correctOptions?: string[];
     }>;
     groups: Array<{
       groupId: string;
@@ -88,7 +93,7 @@ export function McqExamDetailsView({
         description={
           exam.canManage
             ? "MCQ examination details, assigned sections, and question pool"
-            : "Assigned MCQ section schedule, attendance, and submissions"
+            : "Assigned MCQ section schedule, question bank, attendance, and submissions"
         }
         backHref={`${basePath}/mcq`}
         actions={
@@ -106,11 +111,20 @@ export function McqExamDetailsView({
               </Button>
             </Link>
             {!exam.canManage && (
-              <McqScheduleSectionDialog
-                examId={exam.id}
-                examTitle={exam.title}
-                sections={scheduleSections}
-              />
+              <>
+                <McqUploadQuestionBankDialog
+                  examId={exam.id}
+                  examTitle={exam.title}
+                  questionCount={exam.questionCount}
+                  hasAttempts={exam.hasAttempts}
+                  currentQuestions={exam.questions}
+                />
+                <McqScheduleSectionDialog
+                  examId={exam.id}
+                  examTitle={exam.title}
+                  sections={scheduleSections}
+                />
+              </>
             )}
             {exam.canManage && (
               <Link href={`${basePath}/mcq/${exam.id}/edit`}>
@@ -229,7 +243,7 @@ export function McqExamDetailsView({
         </Card>
       )}
 
-      {exam.canManage && exam.questions.length > 0 && (
+      {exam.questions.length > 0 && (
         <Card>
           <CardHeader>
             <CardTitle>Uploaded Questions ({exam.questions.length})</CardTitle>
@@ -245,7 +259,8 @@ export function McqExamDetailsView({
                     <TableHead className="w-12">#</TableHead>
                     <TableHead>Question</TableHead>
                     <TableHead>Options</TableHead>
-                    <TableHead className="w-24 text-center">Answer</TableHead>
+                    <TableHead className="w-20 text-center">Type</TableHead>
+                    <TableHead className="w-28 text-center">Answer</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -264,8 +279,20 @@ export function McqExamDetailsView({
                         <div>D: {q.optionD}</div>
                       </TableCell>
                       <TableCell className="text-center">
+                        <Badge
+                          variant={
+                            q.questionType === "multi" ? "default" : "secondary"
+                          }
+                          className="text-[10px] capitalize"
+                        >
+                          {q.questionType ?? "single"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-center">
                         <Badge variant="outline" className="font-mono">
-                          {q.correctOption}
+                          {q.correctOptions && q.correctOptions.length > 0
+                            ? q.correctOptions.join(", ")
+                            : q.correctOption}
                         </Badge>
                       </TableCell>
                     </TableRow>

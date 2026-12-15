@@ -1,13 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
-import {
-  AlertTriangle,
-  ArrowLeft,
-  CheckCircle2,
-  Clock,
-  Lock,
-  Trophy,
-  XCircle,
-} from "lucide-react";
+import { AlertTriangle, ArrowLeft, Clock, Lock, Trophy } from "lucide-react";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
@@ -26,6 +18,12 @@ import { LocalDateTimeText } from "@/components/ui/local-date-time-text";
 import { db } from "@/db";
 import { mcqAttempts, mcqQuestions } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
+import {
+  normalizeMcqSelectedOptions,
+  resolveCorrectOptions,
+  resolveQuestionType,
+  scoreMcqQuestion,
+} from "@/lib/mcq";
 import { cn } from "@/lib/utils";
 
 const DISPLAY_LABELS = ["A", "B", "C", "D"] as const;
@@ -101,9 +99,7 @@ export default async function McqResultsPage({
       : [];
 
   const questionMap = new Map(questionRows.map((q) => [q.id, q]));
-  const answerMap = new Map(
-    attempt.answers.map((a) => [a.questionId, a.selectedOption]),
-  );
+  const answerMap = new Map(attempt.answers.map((a) => [a.questionId, a]));
 
   return (
     <div className="min-h-screen bg-muted/20 p-4 md:p-8">
@@ -175,7 +171,7 @@ export default async function McqResultsPage({
         )}
 
         {/* Summary Cards */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 gap-3">
           <Card>
             <CardHeader className="pb-1 pt-4">
               <CardDescription className="text-xs flex items-center gap-1.5">
@@ -188,40 +184,6 @@ export default async function McqResultsPage({
               </div>
               <div className="text-xs text-muted-foreground">
                 {percentage}% • No negative marking
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-1 pt-4">
-              <CardDescription className="text-xs flex items-center gap-1.5">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />{" "}
-                Correct Answers
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="pb-4">
-              <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                {attempt.correctCount} / {totalQuestions}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                +{attempt.exam.marksPerQuestion} mark(s) each
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-1 pt-4">
-              <CardDescription className="text-xs flex items-center gap-1.5">
-                <XCircle className="h-3.5 w-3.5 text-muted-foreground" />{" "}
-                Incorrect / Skipped
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="pb-4">
-              <div className="text-2xl font-bold">
-                {Math.max(0, totalQuestions - attempt.correctCount)}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                0 marks deducted
               </div>
             </CardContent>
           </Card>
@@ -272,8 +234,21 @@ export default async function McqResultsPage({
             {attempt.assignedQuestions.map((slot, idx) => {
               const q = questionMap.get(slot.questionId);
               if (!q) return null;
-              const selected = answerMap.get(slot.questionId) ?? null;
-              const isCorrect = selected === q.correctOption;
+              const ans = answerMap.get(slot.questionId);
+              const correctOptions = resolveCorrectOptions(q);
+              const selectedOptions = normalizeMcqSelectedOptions(
+                ans?.selectedOptions,
+                ans?.selectedOption,
+              );
+              const qType = resolveQuestionType({
+                questionType: q.questionType,
+                correctOptions,
+              });
+              const scored = scoreMcqQuestion({
+                selectedOptions,
+                correctOptions,
+                marksPerQuestion: attempt.exam.marksPerQuestion,
+              });
               const optionTexts = {
                 A: q.optionA,
                 B: q.optionB,
@@ -284,15 +259,27 @@ export default async function McqResultsPage({
               return (
                 <Card key={q.id}>
                   <CardHeader className="pb-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <CardTitle className="text-sm">
-                        Question {idx + 1}
-                      </CardTitle>
-                      {isCorrect ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <CardTitle className="text-sm">
+                          Question {idx + 1}
+                        </CardTitle>
+                        {qType === "multi" && (
+                          <Badge variant="secondary" className="text-[10px]">
+                            Multiple Correct
+                          </Badge>
+                        )}
+                      </div>
+                      {scored.isFullyCorrect ? (
                         <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">
-                          Correct • +{attempt.exam.marksPerQuestion} Marks
+                          Correct • +{scored.earnedMarks} Marks
                         </Badge>
-                      ) : selected === null ? (
+                      ) : scored.isPartiallyCorrect ? (
+                        <Badge className="bg-amber-500 text-black hover:bg-amber-500">
+                          Partial Credit • +{scored.earnedMarks} /{" "}
+                          {attempt.exam.marksPerQuestion} Marks
+                        </Badge>
+                      ) : selectedOptions.length === 0 ? (
                         <Badge variant="outline">Skipped • 0 Marks</Badge>
                       ) : (
                         <Badge variant="destructive">Incorrect • 0 Marks</Badge>
@@ -303,8 +290,10 @@ export default async function McqResultsPage({
                     <McqMarkdown content={q.questionText} />
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       {slot.optionOrder.map((canonicalKey, optIdx) => {
-                        const isThisCorrect = canonicalKey === q.correctOption;
-                        const isThisSelected = canonicalKey === selected;
+                        const isThisCorrect =
+                          correctOptions.includes(canonicalKey);
+                        const isThisSelected =
+                          selectedOptions.includes(canonicalKey);
 
                         return (
                           <div

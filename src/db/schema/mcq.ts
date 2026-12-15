@@ -31,6 +31,7 @@ export const mcqAttemptStatusEnum = pgEnum("mcq_attempt_status", [
 ]);
 
 export type McqOptionKey = "A" | "B" | "C" | "D";
+export type McqQuestionType = "single" | "multi";
 
 export interface McqAssignedQuestionSlot {
   questionId: string;
@@ -73,7 +74,15 @@ export const mcqQuestions = pgTable("mcq_questions", {
   optionB: text("option_b").notNull(),
   optionC: text("option_c").notNull(),
   optionD: text("option_d").notNull(),
+  questionType: text("question_type")
+    .$type<McqQuestionType>()
+    .default("single")
+    .notNull(),
   correctOption: mcqOptionKeyEnum("correct_option").notNull(),
+  correctOptions: jsonb("correct_options")
+    .$type<McqOptionKey[]>()
+    .default([])
+    .notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -164,6 +173,10 @@ export const mcqAttemptAnswers = pgTable(
       .notNull()
       .references(() => mcqQuestions.id, { onDelete: "cascade" }),
     selectedOption: mcqOptionKeyEnum("selected_option"),
+    selectedOptions: jsonb("selected_options")
+      .$type<McqOptionKey[]>()
+      .default([])
+      .notNull(),
     markedForReview: boolean("marked_for_review").default(false).notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()

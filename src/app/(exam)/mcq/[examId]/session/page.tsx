@@ -9,7 +9,7 @@ import {
 import { db } from "@/db";
 import { mcqAttemptAnswers, mcqAttempts, mcqQuestions } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
-import { buildMcqTimingSnapshot } from "@/lib/mcq";
+import { buildMcqTimingSnapshot, normalizeMcqSelectedOptions } from "@/lib/mcq";
 
 const DISPLAY_LABELS = ["A", "B", "C", "D"] as const;
 
@@ -58,7 +58,7 @@ export default async function McqSessionPage({
     );
   }
 
-  // Explicitly select only safe columns — NEVER leak correctOption during session
+  // Explicitly select only safe columns — NEVER leak correctOption / correctOptions during session
   const [questionRows, savedAnswers, resolvedWindow] = await Promise.all([
     db.query.mcqQuestions.findMany({
       where: inArray(mcqQuestions.id, assignedIds),
@@ -69,6 +69,7 @@ export default async function McqSessionPage({
         optionB: true,
         optionC: true,
         optionD: true,
+        questionType: true,
       },
     }),
     db.query.mcqAttemptAnswers.findMany({
@@ -94,12 +95,16 @@ export default async function McqSessionPage({
       return {
         questionId: q.id,
         questionText: q.questionText,
+        questionType: q.questionType === "multi" ? "multi" : "single",
         options: slot.optionOrder.map((canonicalKey, idx) => ({
           canonicalKey,
           displayLabel: DISPLAY_LABELS[idx] ?? canonicalKey,
           text: optionTexts[canonicalKey],
         })),
-        initialSelectedOption: saved?.selectedOption ?? null,
+        initialSelectedOptions: normalizeMcqSelectedOptions(
+          saved?.selectedOptions,
+          saved?.selectedOption,
+        ),
         initialMarkedForReview: saved?.markedForReview ?? false,
       };
     })

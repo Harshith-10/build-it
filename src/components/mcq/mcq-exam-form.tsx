@@ -62,12 +62,16 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import type { McqOptionKey, McqQuestionType } from "@/db/schema/mcq";
 import {
   downloadMcqSampleTemplate,
   type McqParseError,
   type McqQuestionInput,
   type McqShuffleMode,
   parseMcqWorkbook,
+  resolveCorrectOptions,
+  resolveQuestionType,
+  validateMcqPoolSplit,
 } from "@/lib/mcq";
 
 const mcqFormSchema = z.object({
@@ -122,7 +126,9 @@ export interface McqExamInitialData {
     optionB: string;
     optionC: string;
     optionD: string;
-    correctOption: "A" | "B" | "C" | "D";
+    questionType?: McqQuestionType;
+    correctOption: McqOptionKey;
+    correctOptions?: McqOptionKey[];
   }>;
   groups: Array<{
     groupId: string;
@@ -213,14 +219,22 @@ export function McqExamForm({
   });
 
   const existingPool: McqQuestionInput[] = (initialData?.questions || []).map(
-    (q) => ({
-      questionText: q.questionText,
-      optionA: q.optionA,
-      optionB: q.optionB,
-      optionC: q.optionC,
-      optionD: q.optionD,
-      correctOption: q.correctOption,
-    }),
+    (q) => {
+      const correctOptions = resolveCorrectOptions(q);
+      return {
+        questionText: q.questionText,
+        optionA: q.optionA,
+        optionB: q.optionB,
+        optionC: q.optionC,
+        optionD: q.optionD,
+        questionType: resolveQuestionType({
+          questionType: q.questionType,
+          correctOptions,
+        }),
+        correctOption: correctOptions[0],
+        correctOptions,
+      };
+    },
   );
 
   const activePool =
@@ -236,6 +250,7 @@ export function McqExamForm({
   const totalMarksPreview = Number(
     (questionCountVal * marksPerQVal).toFixed(2),
   );
+  const poolSplit = validateMcqPoolSplit(activePool, questionCountVal || 1);
 
   const handleFileChange = async (file: File | null) => {
     if (!file) return;
@@ -296,6 +311,14 @@ export function McqExamForm({
     if (data.questionCount > activePool.length) {
       toast.error(
         `No. of Questions (${data.questionCount}) cannot exceed uploaded pool (${activePool.length}).`,
+      );
+      return;
+    }
+    const submitSplit = validateMcqPoolSplit(activePool, data.questionCount);
+    if (!submitSplit.valid) {
+      toast.error(
+        submitSplit.error ||
+          "Question bank does not satisfy the 60% single / 40% multi split.",
       );
       return;
     }
@@ -520,8 +543,8 @@ export function McqExamForm({
                             </FormControl>
                             <p className="text-xs text-muted-foreground">
                               {activePool.length > 0
-                                ? `Randomly picks ${Math.min(questionCountVal || 0, activePool.length)} of ${activePool.length} uploaded questions per student.`
-                                : "Upload a question bank below first."}
+                                ? `60% Single (${poolSplit.singleTarget}/${poolSplit.singleCount}) + 40% Multi (${poolSplit.multiTarget}/${poolSplit.multiCount}) per student.`
+                                : "Selects 60% single-correct and 40% multi-correct."}
                             </p>
                             <FormMessage />
                           </FormItem>
@@ -638,9 +661,12 @@ export function McqExamForm({
                         <code className="font-mono text-xs">
                           question, option_a, option_b, option_c, option_d,
                           correct_option
-                        </code>
-                        . Supports Markdown &amp; code snippets. Stored for this
-                        exam only.
+                        </code>{" "}
+                        (use <code className="font-mono text-xs">B</code> for
+                        single or <code className="font-mono text-xs">A,C</code>{" "}
+                        for multi-correct; optional{" "}
+                        <code className="font-mono text-xs">question_type</code>
+                        ). Supports Markdown &amp; code snippets.
                       </CardDescription>
                     </div>
                     <Button
@@ -687,8 +713,8 @@ export function McqExamForm({
                             : "Click or drag & drop your .xlsx or .csv file here"}
                         </div>
                         <div className="text-xs text-muted-foreground">
-                          Single-choice MCQs (A, B, C, D) — no difficulty column
-                          required
+                          Single-correct (e.g. B) &amp; Multi-correct (e.g. A,C)
+                          — 60% single / 40% multi selected per student
                         </div>
                       </div>
                     </button>
@@ -712,13 +738,15 @@ export function McqExamForm({
 
                     {activePool.length > 0 && (
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div className="flex items-center gap-2 font-medium text-emerald-600 dark:text-emerald-400">
                             <CheckCircle2 className="h-4 w-4" />
                             <span>
                               {uploadedFileName
                                 ? `${uploadedFileName}: ${activePool.length} valid questions ready`
-                                : `${activePool.length} questions currently stored in this exam`}
+                                : `${activePool.length} questions currently stored in this exam`}{" "}
+                              ({poolSplit.singleCount} single,{" "}
+                              {poolSplit.multiCount} multi)
                             </span>
                           </div>
                           <Badge variant="secondary" className="gap-1">
@@ -728,6 +756,13 @@ export function McqExamForm({
                           </Badge>
                         </div>
 
+                        {!poolSplit.valid && poolSplit.error && (
+                          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-700 dark:text-amber-300 flex items-center gap-2">
+                            <AlertCircle className="h-4 w-4 shrink-0" />
+                            <span>{poolSplit.error}</span>
+                          </div>
+                        )}
+
                         <div className="border rounded-lg overflow-hidden max-h-80 overflow-y-auto">
                           <Table>
                             <TableHeader>
@@ -735,7 +770,10 @@ export function McqExamForm({
                                 <TableHead className="w-12">#</TableHead>
                                 <TableHead>Question</TableHead>
                                 <TableHead>Options (A–D)</TableHead>
-                                <TableHead className="w-24 text-center">
+                                <TableHead className="w-20 text-center">
+                                  Type
+                                </TableHead>
+                                <TableHead className="w-28 text-center">
                                   Correct
                                 </TableHead>
                               </TableRow>
@@ -771,10 +809,22 @@ export function McqExamForm({
                                   </TableCell>
                                   <TableCell className="text-center">
                                     <Badge
+                                      variant={
+                                        q.questionType === "multi"
+                                          ? "default"
+                                          : "secondary"
+                                      }
+                                      className="text-[10px] capitalize"
+                                    >
+                                      {q.questionType}
+                                    </Badge>
+                                  </TableCell>
+                                  <TableCell className="text-center">
+                                    <Badge
                                       variant="outline"
                                       className="font-mono"
                                     >
-                                      {q.correctOption}
+                                      {q.correctOptions.join(", ")}
                                     </Badge>
                                   </TableCell>
                                 </TableRow>

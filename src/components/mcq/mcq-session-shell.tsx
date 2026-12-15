@@ -32,20 +32,22 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { McqOptionKey } from "@/db/schema/mcq";
+import type { McqOptionKey, McqQuestionType } from "@/db/schema/mcq";
 import type { ExamTimingSnapshot } from "@/lib/exam";
+import { sortMcqOptions } from "@/lib/mcq";
 import { cn } from "@/lib/utils";
 import { McqMarkdown } from "./mcq-markdown";
 
 export interface McqSessionQuestion {
   questionId: string;
   questionText: string;
+  questionType: McqQuestionType;
   options: Array<{
     canonicalKey: McqOptionKey;
     displayLabel: string; // "A", "B", "C", "D"
     text: string;
   }>;
-  initialSelectedOption: McqOptionKey | null;
+  initialSelectedOptions: McqOptionKey[];
   initialMarkedForReview: boolean;
 }
 
@@ -148,15 +150,13 @@ export function McqSessionShell({
     }
     return 0;
   });
-  const [answers, setAnswers] = useState<Record<string, McqOptionKey | null>>(
-    () => {
-      const map: Record<string, McqOptionKey | null> = {};
-      for (const q of questions) {
-        map[q.questionId] = q.initialSelectedOption;
-      }
-      return map;
-    },
-  );
+  const [answers, setAnswers] = useState<Record<string, McqOptionKey[]>>(() => {
+    const map: Record<string, McqOptionKey[]> = {};
+    for (const q of questions) {
+      map[q.questionId] = q.initialSelectedOptions;
+    }
+    return map;
+  });
   const [markedMap, setMarkedMap] = useState<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {};
     for (const q of questions) {
@@ -368,25 +368,25 @@ export function McqSessionShell({
 
   if (!currentQuestion) return null;
 
-  const selectedOption = answers[currentQuestion.questionId] ?? null;
+  const selectedOptions = answers[currentQuestion.questionId] ?? [];
+  const isMulti = currentQuestion.questionType === "multi";
   const isMarked = Boolean(markedMap[currentQuestion.questionId]);
 
   const answeredCount = questions.filter(
-    (q) =>
-      answers[q.questionId] !== null && answers[q.questionId] !== undefined,
+    (q) => (answers[q.questionId]?.length ?? 0) > 0,
   ).length;
   const markedCount = questions.filter((q) => markedMap[q.questionId]).length;
 
   const persistAnswer = async (
     questionId: string,
-    nextOption: McqOptionKey | null,
+    nextOptions: McqOptionKey[],
     nextMarked?: boolean,
   ) => {
     setSaveState("saving");
     const res = await saveMcqAnswer({
       attemptId,
       questionId,
-      selectedOption: nextOption,
+      selectedOptions: nextOptions,
       markedForReview: nextMarked,
     });
     if (!res.success) {
@@ -398,15 +398,28 @@ export function McqSessionShell({
   const handleSelectOption = (canonicalKey: McqOptionKey | null) => {
     if (isCurrentExpired) return;
     const qId = currentQuestion.questionId;
-    setAnswers((prev) => ({ ...prev, [qId]: canonicalKey }));
-    void persistAnswer(qId, canonicalKey);
+    const prevSelected = answers[qId] ?? [];
+    let nextSelected: McqOptionKey[];
+
+    if (canonicalKey === null) {
+      nextSelected = [];
+    } else if (isMulti) {
+      nextSelected = prevSelected.includes(canonicalKey)
+        ? prevSelected.filter((k) => k !== canonicalKey)
+        : sortMcqOptions([...prevSelected, canonicalKey]);
+    } else {
+      nextSelected = [canonicalKey];
+    }
+
+    setAnswers((prev) => ({ ...prev, [qId]: nextSelected }));
+    void persistAnswer(qId, nextSelected);
   };
 
   const handleToggleMark = () => {
     const qId = currentQuestion.questionId;
     const nextMarked = !isMarked;
     setMarkedMap((prev) => ({ ...prev, [qId]: nextMarked }));
-    void persistAnswer(qId, answers[qId] ?? null, nextMarked);
+    void persistAnswer(qId, answers[qId] ?? [], nextMarked);
   };
 
   return (
@@ -507,6 +520,11 @@ export function McqSessionShell({
                   {marksPerQuestion} Mark{marksPerQuestion === 1 ? "" : "s"} •
                   No Negative Marking
                 </Badge>
+                {isMulti && (
+                  <Badge variant="secondary" className="text-xs">
+                    Multiple Correct • Select all that apply
+                  </Badge>
+                )}
                 {isCurrentExpired && (
                   <Badge variant="destructive" className="text-xs">
                     Time Expired (Locked)
@@ -537,7 +555,7 @@ export function McqSessionShell({
             {/* Options A-D */}
             <div className="space-y-2.5">
               {currentQuestion.options.map((opt) => {
-                const isSelected = selectedOption === opt.canonicalKey;
+                const isSelected = selectedOptions.includes(opt.canonicalKey);
                 return (
                   <button
                     key={opt.canonicalKey}
@@ -556,7 +574,8 @@ export function McqSessionShell({
                   >
                     <span
                       className={cn(
-                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-bold mt-0.5",
+                        "flex h-7 w-7 shrink-0 items-center justify-center border font-mono text-xs font-bold mt-0.5",
+                        isMulti ? "rounded-md" : "rounded-full",
                         isSelected
                           ? "bg-primary text-primary-foreground border-primary"
                           : "bg-background text-muted-foreground",
@@ -592,7 +611,7 @@ export function McqSessionShell({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={selectedOption === null || isCurrentExpired}
+                disabled={selectedOptions.length === 0 || isCurrentExpired}
                 onClick={() => handleSelectOption(null)}
               >
                 Clear Response
@@ -639,9 +658,7 @@ export function McqSessionShell({
           <div className="grid grid-cols-5 sm:grid-cols-8 lg:grid-cols-5 gap-2">
             {questions.map((q, idx) => {
               const isCurrent = idx === currentIndex;
-              const isAns =
-                answers[q.questionId] !== null &&
-                answers[q.questionId] !== undefined;
+              const isAns = (answers[q.questionId]?.length ?? 0) > 0;
               const isRev = Boolean(markedMap[q.questionId]);
               const isExpired =
                 perQuestionTotalSec !== null &&

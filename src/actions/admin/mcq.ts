@@ -22,6 +22,9 @@ import {
   deriveMcqExamStatus,
   type McqQuestionInput,
   type McqShuffleMode,
+  resolveCorrectOptions,
+  resolveQuestionType,
+  validateMcqPoolSplit,
 } from "@/lib/mcq";
 
 export type McqGroupAssignmentInput = {
@@ -298,18 +301,24 @@ export async function getMcqExamById(examId: string) {
     createdAt: exam.createdAt,
     hasAttempts: Number(attemptCountRes[0]?.count || 0) > 0,
     canManage: isAdmin,
-    questions: isAdmin
-      ? exam.questions.map((q) => ({
-          id: q.id,
-          questionOrder: q.questionOrder,
-          questionText: q.questionText,
-          optionA: q.optionA,
-          optionB: q.optionB,
-          optionC: q.optionC,
-          optionD: q.optionD,
-          correctOption: q.correctOption,
-        }))
-      : [],
+    questions: exam.questions.map((q) => {
+      const correctOptions = resolveCorrectOptions(q);
+      return {
+        id: q.id,
+        questionOrder: q.questionOrder,
+        questionText: q.questionText,
+        optionA: q.optionA,
+        optionB: q.optionB,
+        optionC: q.optionC,
+        optionD: q.optionD,
+        questionType: resolveQuestionType({
+          questionType: q.questionType,
+          correctOptions,
+        }),
+        correctOption: correctOptions[0],
+        correctOptions,
+      };
+    }),
     poolSize: exam.questions.length,
     groups: visibleGroups.map((g) => {
       const facultyEntries = assignedGroupFacultyMap.get(g.groupId) ?? [];
@@ -327,6 +336,27 @@ export async function getMcqExamById(examId: string) {
       };
     }),
   };
+}
+
+function buildMcqQuestionRows(examId: string, questions: McqQuestionInput[]) {
+  return questions.map((q, idx) => {
+    const correctOptions = resolveCorrectOptions(q);
+    return {
+      examId,
+      questionOrder: idx + 1,
+      questionText: q.questionText,
+      optionA: q.optionA,
+      optionB: q.optionB,
+      optionC: q.optionC,
+      optionD: q.optionD,
+      questionType: resolveQuestionType({
+        questionType: q.questionType,
+        correctOptions,
+      }),
+      correctOption: correctOptions[0],
+      correctOptions,
+    };
+  });
 }
 
 export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
@@ -403,13 +433,15 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
         return { success: false, error: "MCQ Exam not found." };
       }
 
-      const existingQuestionsCountRes = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(mcqQuestions)
-        .where(eq(mcqQuestions.examId, input.id));
-      const existingPoolCount = Number(
-        existingQuestionsCountRes[0]?.count || 0,
-      );
+      const existingQuestions = await db.query.mcqQuestions.findMany({
+        where: eq(mcqQuestions.examId, input.id),
+        columns: {
+          id: true,
+          questionType: true,
+          correctOptions: true,
+        },
+      });
+      const existingPoolCount = existingQuestions.length;
 
       const newQuestions = input.questions;
       const effectivePoolSize =
@@ -428,6 +460,21 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
         return {
           success: false,
           error: `Selected question count (${input.questionCount}) cannot exceed uploaded pool size (${effectivePoolSize}).`,
+        };
+      }
+
+      const poolForValidation =
+        newQuestions && newQuestions.length > 0
+          ? newQuestions
+          : existingQuestions;
+      const splitCheck = validateMcqPoolSplit(
+        poolForValidation,
+        input.questionCount,
+      );
+      if (!splitCheck.valid) {
+        return {
+          success: false,
+          error: splitCheck.error,
         };
       }
 
@@ -464,18 +511,9 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
 
         if (newQuestions && newQuestions.length > 0) {
           await tx.delete(mcqQuestions).where(eq(mcqQuestions.examId, examId));
-          await tx.insert(mcqQuestions).values(
-            newQuestions.map((q, idx) => ({
-              examId,
-              questionOrder: idx + 1,
-              questionText: q.questionText,
-              optionA: q.optionA,
-              optionB: q.optionB,
-              optionC: q.optionC,
-              optionD: q.optionD,
-              correctOption: q.correctOption,
-            })),
-          );
+          await tx
+            .insert(mcqQuestions)
+            .values(buildMcqQuestionRows(examId, newQuestions));
         }
 
         await tx.delete(mcqExamGroups).where(eq(mcqExamGroups.examId, examId));
@@ -525,6 +563,17 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
       };
     }
 
+    const splitCheck = validateMcqPoolSplit(
+      input.questions,
+      input.questionCount,
+    );
+    if (!splitCheck.valid) {
+      return {
+        success: false,
+        error: splitCheck.error,
+      };
+    }
+
     const questionsToInsert = input.questions;
     const createdId = await db.transaction(async (tx) => {
       const [created] = await tx
@@ -544,18 +593,9 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
         })
         .returning({ id: mcqExams.id });
 
-      await tx.insert(mcqQuestions).values(
-        questionsToInsert.map((q, idx) => ({
-          examId: created.id,
-          questionOrder: idx + 1,
-          questionText: q.questionText,
-          optionA: q.optionA,
-          optionB: q.optionB,
-          optionC: q.optionC,
-          optionD: q.optionD,
-          correctOption: q.correctOption,
-        })),
-      );
+      await tx
+        .insert(mcqQuestions)
+        .values(buildMcqQuestionRows(created.id, questionsToInsert));
 
       await tx.insert(mcqExamGroups).values(
         input.assignments.map((a) => ({
@@ -588,6 +628,116 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
   } catch (err) {
     console.error("[upsertMcqExam]", err);
     return { success: false, error: "Failed to save MCQ examination." };
+  }
+}
+
+export async function updateMcqQuestionBank({
+  examId,
+  questions,
+}: {
+  examId: string;
+  questions: McqQuestionInput[];
+}): Promise<{ success: boolean; poolSize?: number; error?: string }> {
+  const session = await requireFacultyOrAdmin();
+  const isAdmin = session.user.role === "admin";
+
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return {
+      success: false,
+      error: "Please upload a CSV or XLSX question bank.",
+    };
+  }
+
+  for (let idx = 0; idx < questions.length; idx++) {
+    const q = questions[idx];
+    const correctOptions = resolveCorrectOptions(q);
+    if (
+      !q.questionText?.trim() ||
+      !q.optionA?.trim() ||
+      !q.optionB?.trim() ||
+      !q.optionC?.trim() ||
+      !q.optionD?.trim() ||
+      correctOptions.length === 0
+    ) {
+      return {
+        success: false,
+        error: `Question #${idx + 1} is missing required fields or correct options.`,
+      };
+    }
+  }
+
+  try {
+    const exam = await db.query.mcqExams.findFirst({
+      where: eq(mcqExams.id, examId),
+      columns: { id: true, questionCount: true },
+    });
+
+    if (!exam) {
+      return { success: false, error: "MCQ Exam not found." };
+    }
+
+    if (!isAdmin) {
+      const assignment = await db.query.mcqExamGroupFaculty.findFirst({
+        where: and(
+          eq(mcqExamGroupFaculty.examId, examId),
+          eq(mcqExamGroupFaculty.facultyId, session.user.id),
+        ),
+        columns: { id: true },
+      });
+      if (!assignment) {
+        return {
+          success: false,
+          error: "You are not assigned to update this exam's question bank.",
+        };
+      }
+    }
+
+    const attemptCountRes = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(mcqAttempts)
+      .where(eq(mcqAttempts.examId, examId));
+    if (Number(attemptCountRes[0]?.count || 0) > 0) {
+      return {
+        success: false,
+        error:
+          "Cannot replace the question bank after students have already started attempts.",
+      };
+    }
+
+    if (exam.questionCount > questions.length) {
+      return {
+        success: false,
+        error: `Selected question count (${exam.questionCount}) cannot exceed uploaded pool size (${questions.length}).`,
+      };
+    }
+
+    const splitCheck = validateMcqPoolSplit(questions, exam.questionCount);
+    if (!splitCheck.valid) {
+      return {
+        success: false,
+        error: splitCheck.error,
+      };
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.delete(mcqQuestions).where(eq(mcqQuestions.examId, examId));
+      await tx
+        .insert(mcqQuestions)
+        .values(buildMcqQuestionRows(examId, questions));
+      await tx
+        .update(mcqExams)
+        .set({ updatedAt: new Date() })
+        .where(eq(mcqExams.id, examId));
+    });
+
+    revalidateMcqPaths(examId);
+    return { success: true, poolSize: questions.length };
+  } catch (err) {
+    console.error("[updateMcqQuestionBank]", err);
+    return {
+      success: false,
+      error: "Failed to update MCQ question bank.",
+    };
   }
 }
 

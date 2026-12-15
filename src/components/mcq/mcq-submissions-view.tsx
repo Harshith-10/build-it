@@ -317,7 +317,6 @@ export function McqSubmissionsView({ examId }: { examId: string }) {
                 <TableHead>Student</TableHead>
                 <TableHead>Section</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead>Correct</TableHead>
                 <TableHead>Score</TableHead>
                 <TableHead>Malpractice</TableHead>
                 <TableHead>Completed At</TableHead>
@@ -355,11 +354,6 @@ export function McqSubmissionsView({ examId }: { examId: string }) {
                         Not Started
                       </Badge>
                     )}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {r.status === "not_started"
-                      ? "-"
-                      : `${r.correctCount} / ${r.totalQuestions}`}
                   </TableCell>
                   <TableCell className="font-semibold text-sm">
                     {r.status === "not_started"
