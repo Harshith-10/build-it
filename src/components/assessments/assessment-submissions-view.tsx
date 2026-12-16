@@ -9,6 +9,7 @@ import {
   Download,
   GraduationCap,
   Loader2,
+  LogOut,
   Search,
   Trash2,
 } from "lucide-react";
@@ -19,6 +20,10 @@ import {
   deleteAssessmentSubmission,
   getAssessmentSubmissions,
 } from "@/actions/faculty/assessments";
+import {
+  ConfirmResetSessionDialog,
+  type ResetSessionTarget,
+} from "@/components/confirm-reset-session-dialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -85,6 +90,9 @@ export function AssessmentSubmissionsView({
     null,
   );
   const [deletingSub, setDeletingSub] = useState(false);
+  const [resetTarget, setResetTarget] = useState<ResetSessionTarget | null>(
+    null,
+  );
 
   const loadSubmissions = useCallback(
     async (groupId: string) => {
@@ -149,6 +157,15 @@ export function AssessmentSubmissionsView({
       setDeletingSub(false);
       setDeleteSubTargetId(null);
     }
+  }
+
+  function handleResetSession(sub: SubmissionRow) {
+    const label =
+      sub.user?.username?.toUpperCase() || sub.user?.name || "Student";
+    setResetTarget({
+      userId: sub.userId,
+      label,
+    });
   }
 
   function handleExportCSV() {
@@ -300,7 +317,7 @@ export function AssessmentSubmissionsView({
               <TableHead className="text-xs">Score</TableHead>
               <TableHead className="text-xs">Malpractice</TableHead>
               <TableHead className="text-xs">Attempted</TableHead>
-              <TableHead className="w-20 text-right text-xs pr-4">
+              <TableHead className="text-right text-xs pr-4">
                 Actions
               </TableHead>
             </TableRow>
@@ -412,14 +429,31 @@ export function AssessmentSubmissionsView({
                     </TableCell>
 
                     <TableCell className="text-right pr-3">
-                      <Button
-                        size="icon"
-                        onClick={() => setDeleteSubTargetId(sub.id)}
-                        title="Delete submission and reset attempt"
-                        className="h-8 w-8 bg-destructive/80 hover:bg-destructive text-destructive-foreground"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleResetSession(sub)}
+                          title={
+                            sub.hasActiveSession
+                              ? "Student is currently logged in — click to reset session"
+                              : "Clear any active login session for this student"
+                          }
+                          className="h-8 px-2 text-xs gap-1"
+                        >
+                          <LogOut className="h-3.5 w-3.5" />
+                          Reset Login
+                        </Button>
+                        <Button
+                          size="icon"
+                          onClick={() => setDeleteSubTargetId(sub.id)}
+                          title="Delete submission and reset attempt"
+                          className="h-8 w-8 bg-destructive/80 hover:bg-destructive text-destructive-foreground"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
@@ -539,6 +573,22 @@ export function AssessmentSubmissionsView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {/* Confirmation Dialog for Resetting Student Login Session */}
+      <ConfirmResetSessionDialog
+        target={resetTarget}
+        onOpenChange={(open) => {
+          if (!open) setResetTarget(null);
+        }}
+        onSuccess={(userId) => {
+          setSubmissionsList((prev) =>
+            prev.map((item) =>
+              item.userId === userId
+                ? { ...item, hasActiveSession: false }
+                : item,
+            ),
+          );
+        }}
+      />
     </div>
   );
 }

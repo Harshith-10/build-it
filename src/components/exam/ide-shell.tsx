@@ -204,6 +204,11 @@ export function IDEShell({
     const syncTiming = async () => {
       const result = await getExamTimingSnapshot(assignmentId);
 
+      if (!disposed && !result.success && result.error === "Unauthorized") {
+        window.location.assign("/auth/sign-in");
+        return;
+      }
+
       if (!disposed && result.success && result.timing) {
         setTiming(result.timing.timing);
         setServerOffsetMs(result.timing.timing.serverNowMs - Date.now());
@@ -224,6 +229,10 @@ export function IDEShell({
 
     const checkAttendance = async () => {
       const result = await checkExamAttendanceStatus(assignmentId);
+      if (!disposed && result.unauthenticated) {
+        window.location.assign("/auth/sign-in");
+        return;
+      }
       if (!disposed && result.locked) {
         const targetExamId = examId || result.examId;
         if (targetExamId) {

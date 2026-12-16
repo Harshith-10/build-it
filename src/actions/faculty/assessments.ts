@@ -18,6 +18,7 @@ import {
 import { labGroupFaculty } from "@/db/schema/labs";
 import { userGroups, userGroupMembers } from "@/db/schema/groups";
 import { requireFacultyOrAdmin } from "@/lib/auth-access";
+import { getActiveSessionUserIds } from "@/lib/session-utils";
 
 export async function getFacultyAssessments() {
   const session = await requireFacultyOrAdmin();
@@ -394,6 +395,10 @@ export async function getAssessmentSubmissions(params: {
     },
   });
 
+  const activeSessionIds = await getActiveSessionUserIds(
+    assignmentsList.map((a) => a.userId),
+  );
+
   return assignmentsList.map((a) => ({
     id: a.id,
     userId: a.userId,
@@ -405,6 +410,7 @@ export async function getAssessmentSubmissions(params: {
     createdAt: a.createdAt,
     malpracticeCount: a.malpracticeCount,
     isTerminated: a.isTerminated,
+    hasActiveSession: activeSessionIds.has(a.userId),
   }));
 }
 
@@ -588,6 +594,7 @@ export async function getAssessmentAttendance(
       email: string;
       username: string | null;
       present: boolean;
+      hasActiveSession: boolean;
     }[];
   };
   error?: string;
@@ -639,25 +646,31 @@ export async function getAssessmentAttendance(
 
     const studentIds = Array.from(studentMap.keys());
     let presentSet = new Set<string>();
+    let activeSessionIds = new Set<string>();
     let hasSavedSectionAttendance = false;
 
     if (studentIds.length > 0) {
-      const records = await db.query.examAttendance.findMany({
-        where: and(
-          eq(examAttendance.examId, assessmentId),
-          inArray(examAttendance.userId, studentIds),
-        ),
-      });
+      const [records, activeIds] = await Promise.all([
+        db.query.examAttendance.findMany({
+          where: and(
+            eq(examAttendance.examId, assessmentId),
+            inArray(examAttendance.userId, studentIds),
+          ),
+        }),
+        getActiveSessionUserIds(studentIds),
+      ]);
       hasSavedSectionAttendance = records.length > 0;
       presentSet = new Set(
         records.filter((r) => r.present).map((r) => r.userId),
       );
+      activeSessionIds = activeIds;
     }
 
     const students = Array.from(studentMap.values())
       .map((student) => ({
         ...student,
         present: presentSet.has(student.id),
+        hasActiveSession: activeSessionIds.has(student.id),
       }))
       .sort((a, b) => {
         const keyA = (a.username || a.name).toLowerCase();

@@ -139,6 +139,10 @@ export function LabIDEShell({
   useEffect(() => {
     const check = async () => {
       const result = await checkAttendanceStatus(exercise.id);
+      if (result.unauthenticated) {
+        window.location.assign("/auth/sign-in");
+        return;
+      }
       if (result.locked) {
         setLocked(true);
       }

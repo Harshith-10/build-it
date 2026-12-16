@@ -14,6 +14,7 @@ import { user } from "@/db/schema/auth";
 import { userGroups, userGroupMembers } from "@/db/schema/groups";
 import { eq, count, countDistinct, inArray, and } from "drizzle-orm";
 import { ensureEntityPermission, checkAwardMarksWindow, requireUser } from "@/lib/auth-access";
+import { getActiveSessionUserIds } from "@/lib/session-utils";
 import { revalidatePath } from "next/cache";
 
 // ---------------------------------------------------------------------------
@@ -512,6 +513,7 @@ export async function getExerciseAttendance(
       email: string;
       username: string | null;
       present: boolean;
+      hasActiveSession: boolean;
     }[];
   };
   error?: string;
@@ -588,25 +590,31 @@ export async function getExerciseAttendance(
       }
     }
 
-    // Fetch current attendance records for these students
+    // Fetch current attendance records and active session status for these students
     const studentIds = Array.from(studentMap.keys());
     let presentSet = new Set<string>();
+    let activeSessionIds = new Set<string>();
 
     if (studentIds.length > 0) {
-      const attendanceRecords = await db.query.exerciseAttendance.findMany({
-        where: and(
-          eq(exerciseAttendance.exerciseId, exerciseId),
-          inArray(exerciseAttendance.userId, studentIds),
-        ),
-      });
+      const [attendanceRecords, activeIds] = await Promise.all([
+        db.query.exerciseAttendance.findMany({
+          where: and(
+            eq(exerciseAttendance.exerciseId, exerciseId),
+            inArray(exerciseAttendance.userId, studentIds),
+          ),
+        }),
+        getActiveSessionUserIds(studentIds),
+      ]);
       presentSet = new Set(
         attendanceRecords.filter((a) => a.present).map((a) => a.userId),
       );
+      activeSessionIds = activeIds;
     }
 
     const students = Array.from(studentMap.values()).map((s) => ({
       ...s,
       present: presentSet.has(s.id),
+      hasActiveSession: activeSessionIds.has(s.id),
     }));
 
     return {

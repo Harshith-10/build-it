@@ -1,13 +1,15 @@
 "use client";
 
 import type { ColumnDef } from "@tanstack/react-table";
-import { Trash2 } from "lucide-react";
+import { LogOut, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DataTableColumnHeader } from "@/components/ui/data-table-column-header";
 
 export type Submission = {
   id: string;
+  userId?: string;
+  hasActiveSession?: boolean;
   status: string;
   score: number | null;
   malpracticeCount: number;
@@ -24,6 +26,7 @@ export const createColumns = (
   pageIndex: number,
   pageSize: number,
   canDelete = true,
+  onResetSession?: (submission: Submission) => void,
 ): ColumnDef<Submission>[] => {
   const columns: ColumnDef<Submission>[] = [
     {
@@ -119,7 +122,7 @@ export const createColumns = (
     },
   ];
 
-  if (canDelete) {
+  if (canDelete || onResetSession) {
     columns.push({
       id: "actions",
       enableHiding: false,
@@ -127,13 +130,36 @@ export const createColumns = (
         <DataTableColumnHeader column={column} title="Actions" />
       ),
       cell: ({ row }) => {
+        const sub = row.original;
         return (
-          <Button
-            onClick={() => onDelete(row.original.id)}
-            className="ml-1 bg-destructive/80 hover:bg-red-900/70"
-          >
-            <Trash2 className="w-4 h-4" />
-          </Button>
+          <div className="flex items-center gap-1.5">
+            {onResetSession && sub.userId && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onResetSession(sub)}
+                title={
+                  sub.hasActiveSession
+                    ? "Student is currently logged in — click to reset session"
+                    : "Clear any active login session for this student"
+                }
+                className="h-8 px-2 text-xs gap-1"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Reset Login
+              </Button>
+            )}
+            {canDelete && (
+              <Button
+                type="button"
+                onClick={() => onDelete(sub.id)}
+                className="bg-destructive/80 hover:bg-red-900/70 h-8 px-2.5"
+              >
+                <Trash2 className="w-4 h-4" />
+              </Button>
+            )}
+          </div>
         );
       },
     });

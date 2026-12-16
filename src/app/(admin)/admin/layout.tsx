@@ -5,6 +5,7 @@ import {
   SidebarProvider,
 } from "@/components/animate-ui/components/radix/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
+import { IdleSessionGuard } from "@/components/idle-session-guard";
 import { requireAdmin } from "@/lib/auth-access";
 
 export default async function AdminLayout({
@@ -20,6 +21,7 @@ export default async function AdminLayout({
 
   return (
     <SidebarProvider defaultOpen={defaultOpen} className="h-svh">
+      <IdleSessionGuard />
       <AppSidebar role={role} />
       <SidebarInset className="overflow-hidden min-h-0">
         <AdminHeader />
