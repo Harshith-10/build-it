@@ -1,9 +1,9 @@
 "use server";
 
-import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, ilike, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db } from "@/db";
-import { user } from "@/db/schema/auth";
+import { session, user } from "@/db/schema/auth";
 import { userGroupMembers, userGroups } from "@/db/schema/groups";
 import { auth } from "@/lib/auth";
 import { requireAdmin } from "@/lib/auth-access";
@@ -12,6 +12,7 @@ import {
   normalizeFacultyPermissions,
 } from "@/lib/faculty-permissions";
 import { normalizeBranch } from "@/lib/branch-utils";
+import { getActiveSessionUserIds } from "@/lib/session-utils";
 
 type FacultyPermissionsInput = typeof DEFAULT_FACULTY_PERMISSIONS;
 
@@ -299,6 +300,21 @@ export async function getUsers({
             ? sql`${user.createdAt} asc`
             : sql`${user.createdAt} desc`;
         break;
+      case "hasActiveSession": {
+        const activeSessionExists = exists(
+          db
+            .select({ one: sql`1` })
+            .from(session)
+            .where(
+              and(eq(session.userId, user.id), gt(session.expiresAt, new Date())),
+            ),
+        );
+        orderBy =
+          order === "asc"
+            ? sql`${activeSessionExists} asc, ${user.createdAt} desc`
+            : sql`${activeSessionExists} desc, ${user.createdAt} desc`;
+        break;
+      }
       // Add other sortable columns here if needed
     }
   }
@@ -314,8 +330,15 @@ export async function getUsers({
     db.select({ count: sql<number>`count(*)` }).from(user).where(whereClause),
   ]);
 
+  const activeSessionIds = await getActiveSessionUserIds(
+    users.map((u) => u.id),
+  );
+
   return {
-    users,
+    users: users.map((u) => ({
+      ...u,
+      hasActiveSession: activeSessionIds.has(u.id),
+    })),
     total: Number(totalCount[0]?.count || 0),
     page,
     limit,

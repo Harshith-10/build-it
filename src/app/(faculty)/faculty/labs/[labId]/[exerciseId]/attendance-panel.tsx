@@ -2,9 +2,13 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { CheckCircle2, Circle, ClipboardList, Download, Loader2, ShieldCheck, Users } from "lucide-react";
+import { CheckCircle2, Circle, ClipboardList, Download, Loader2, LogOut, ShieldCheck, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  ConfirmResetSessionDialog,
+  type ResetSessionTarget,
+} from "@/components/confirm-reset-session-dialog";
 import { downloadAttendanceExcel } from "@/lib/download-submissions-excel";
 import {
   AlertDialog,
@@ -24,6 +28,7 @@ interface Student {
   email: string;
   username: string | null;
   present: boolean;
+  hasActiveSession?: boolean;
 }
 
 interface AttendancePanelProps {
@@ -48,6 +53,9 @@ export function AttendancePanel({
   const [showPostDialog, setShowPostDialog] = useState(false);
   const [isSaving, startSaving] = useTransition();
   const [isPosting, startPosting] = useTransition();
+  const [resetTarget, setResetTarget] = useState<ResetSessionTarget | null>(
+    null,
+  );
 
   // Sync state when section / initialStudents changes
   useEffect(() => {
@@ -71,6 +79,13 @@ export function AttendancePanel({
     setStudents((prev) =>
       prev.map((s) => (s.id === id ? { ...s, present: !s.present } : s))
     );
+  }
+
+  function handleResetSession(student: Student) {
+    setResetTarget({
+      userId: student.id,
+      label: student.username?.toUpperCase() || student.name,
+    });
   }
 
   function selectAll() {
@@ -193,34 +208,60 @@ export function AttendancePanel({
       {/* Student list */}
       <div className="border rounded-lg divide-y overflow-hidden">
         {students.map((student) => (
-          <button
+          <div
             key={student.id}
-            type="button"
-            onClick={() => toggleStudent(student.id)}
-            className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/50 ${student.present ? "bg-green-50/60 dark:bg-green-950/10" : ""
+            className={`w-full flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/50 ${student.present ? "bg-green-50/60 dark:bg-green-950/10" : ""
               }`}
           >
-            {student.present ? (
-              <CheckCircle2 className="h-5 w-5 text-green-600 dark:text-green-400 shrink-0" />
-            ) : (
-              <Circle className="h-5 w-5 text-muted-foreground shrink-0" />
-            )}
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-semibold font-mono tracking-wider truncate">
-                {student.username ? student.username.toUpperCase() : student.name}
-              </p>
-            </div>
-            <Badge
-              variant="outline"
-              className={
-                student.present
-                  ? "bg-green-50 text-green-700 dark:bg-green-950/30 dark:text-green-400 border-green-200 text-xs"
-                  : "text-muted-foreground text-xs"
-              }
+            <button
+              type="button"
+              onClick={() => toggleStudent(student.id)}
+              className="flex flex-1 items-center gap-3 min-w-0 text-left cursor-pointer"
             >
-              {student.present ? "Present" : "Absent"}
-            </Badge>
-          </button>
+              {student.present ? (
+                <CheckCircle2 className="h-5 w-5 text-green-600 dark:text-green-400 shrink-0" />
+              ) : (
+                <Circle className="h-5 w-5 text-muted-foreground shrink-0" />
+              )}
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold font-mono tracking-wider truncate">
+                  {student.username ? student.username.toUpperCase() : student.name}
+                </p>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {student.hasActiveSession && (
+                <Badge
+                  variant="outline"
+                  className="bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-800 text-xs"
+                >
+                  Logged In
+                </Badge>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs gap-1"
+                onClick={() => handleResetSession(student)}
+                title="Clear student's active login session so they can log in on another PC"
+              >
+                <LogOut className="h-3 w-3" />
+                Reset Login
+              </Button>
+              <Badge
+                variant="outline"
+                className={
+                  student.present
+                    ? "bg-green-50 text-green-700 dark:bg-green-950/30 dark:text-green-400 border-green-200 text-xs"
+                    : "text-muted-foreground text-xs"
+                }
+              >
+                {student.present ? "Present" : "Absent"}
+              </Badge>
+            </div>
+          </div>
         ))}
       </div>
 
@@ -251,6 +292,20 @@ export function AttendancePanel({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {/* Confirmation Dialog for Resetting Student Login Session */}
+      <ConfirmResetSessionDialog
+        target={resetTarget}
+        onOpenChange={(open) => {
+          if (!open) setResetTarget(null);
+        }}
+        onSuccess={(userId) => {
+          setStudents((prev) =>
+            prev.map((s) =>
+              s.id === userId ? { ...s, hasActiveSession: false } : s,
+            ),
+          );
+        }}
+      />
     </div>
   );
 }

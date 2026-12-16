@@ -9,6 +9,7 @@ import {
   ClipboardList,
   Download,
   Loader2,
+  LogOut,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -23,6 +24,10 @@ import {
   postAssessmentAttendance,
   saveAssessmentAttendance,
 } from "@/actions/faculty/assessments";
+import {
+  ConfirmResetSessionDialog,
+  type ResetSessionTarget,
+} from "@/components/confirm-reset-session-dialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -51,6 +56,7 @@ interface AttendanceStudent {
   email: string;
   username: string | null;
   present: boolean;
+  hasActiveSession?: boolean;
 }
 
 interface SectionOption {
@@ -87,6 +93,9 @@ export function AssessmentAttendanceView({
   const [showPostDialog, setShowPostDialog] = useState(false);
   const [isSaving, startSaving] = useTransition();
   const [isPosting, startPosting] = useTransition();
+  const [resetTarget, setResetTarget] = useState<ResetSessionTarget | null>(
+    null,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -188,6 +197,13 @@ export function AssessmentAttendanceView({
     setStudents((prev) =>
       prev.map((s) => (s.id === id ? { ...s, present: !s.present } : s)),
     );
+  };
+
+  const handleResetSession = (student: AttendanceStudent) => {
+    setResetTarget({
+      userId: student.id,
+      label: student.username?.toUpperCase() || student.name,
+    });
   };
 
   const selectAll = () => {
@@ -505,17 +521,19 @@ export function AssessmentAttendanceView({
         ) : (
           <div className="divide-y">
             {filteredStudents.map((student) => (
-              <button
+              <div
                 key={student.id}
-                type="button"
-                onClick={() => toggleStudent(student.id)}
-                className={`w-full flex items-center justify-between px-5 py-3.5 text-left transition-colors hover:bg-muted/40 cursor-pointer ${
+                className={`w-full flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-muted/40 ${
                   student.present
                     ? "bg-green-50/40 dark:bg-green-950/15"
                     : "bg-background"
                 }`}
               >
-                <div className="flex items-center gap-3.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => toggleStudent(student.id)}
+                  className="flex flex-1 items-center gap-3.5 min-w-0 text-left cursor-pointer"
+                >
                   {student.present ? (
                     <CheckCircle2 className="h-5 w-5 text-green-600 dark:text-green-400 shrink-0" />
                   ) : (
@@ -538,19 +556,42 @@ export function AssessmentAttendanceView({
                       {student.email}
                     </p>
                   </div>
-                </div>
+                </button>
 
-                <Badge
-                  variant="outline"
-                  className={
-                    student.present
-                      ? "bg-green-100/70 text-green-800 dark:bg-green-900/40 dark:text-green-300 border-green-300 dark:border-green-800 text-xs px-2.5 py-0.5"
-                      : "text-muted-foreground text-xs px-2.5 py-0.5 border-dashed"
-                  }
-                >
-                  {student.present ? "Present" : "Absent"}
-                </Badge>
-              </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {student.hasActiveSession && (
+                    <Badge
+                      variant="outline"
+                      className="bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-800 text-xs px-2 py-0.5"
+                    >
+                      Logged In
+                    </Badge>
+                  )}
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2.5 text-xs gap-1"
+                    onClick={() => handleResetSession(student)}
+                    title="Clear student's active login session so they can log in on another PC"
+                  >
+                    <LogOut className="h-3 w-3" />
+                    Reset Login
+                  </Button>
+
+                  <Badge
+                    variant="outline"
+                    className={
+                      student.present
+                        ? "bg-green-100/70 text-green-800 dark:bg-green-900/40 dark:text-green-300 border-green-300 dark:border-green-800 text-xs px-2.5 py-0.5"
+                        : "text-muted-foreground text-xs px-2.5 py-0.5 border-dashed"
+                    }
+                  >
+                    {student.present ? "Present" : "Absent"}
+                  </Badge>
+                </div>
+              </div>
             ))}
           </div>
         )}
@@ -600,6 +641,20 @@ export function AssessmentAttendanceView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {/* Confirmation Dialog for Resetting Student Login Session */}
+      <ConfirmResetSessionDialog
+        target={resetTarget}
+        onOpenChange={(open) => {
+          if (!open) setResetTarget(null);
+        }}
+        onSuccess={(userId) => {
+          setStudents((prev) =>
+            prev.map((s) =>
+              s.id === userId ? { ...s, hasActiveSession: false } : s,
+            ),
+          );
+        }}
+      />
     </div>
   );
 }

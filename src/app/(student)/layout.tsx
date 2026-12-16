@@ -7,6 +7,7 @@ import { AppSidebar } from "@/components/app-sidebar";
 import { DashboardHeader } from "@/components/layouts/dashboard-header";
 import { requireUser } from "@/lib/auth-access";
 import { BranchConfirmDialog } from "@/components/student/branch-confirm-dialog";
+import { IdleSessionGuard } from "@/components/idle-session-guard";
 
 interface DashboardLayoutProps {
   children: React.ReactNode;
@@ -27,6 +28,7 @@ export default async function DashboardLayout({
 
   return (
     <SidebarProvider defaultOpen={defaultOpen} className="h-svh" suppressHydrationWarning>
+      <IdleSessionGuard />
       <AppSidebar role={role} />
       <SidebarInset className="overflow-hidden min-h-0">
         <DashboardHeader />
