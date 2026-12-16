@@ -33,6 +33,8 @@ async function getOwnedAssignmentWithExam(
       exam: {
         columns: {
           durationMinutes: true,
+          assessmentType: true,
+          labId: true,
         },
       },
     },
@@ -75,10 +77,17 @@ export async function finishExam(input: string | FinishExamInput) {
         }
       : undefined;
 
+    const isAssessment =
+      assignment.exam.assessmentType === "lab_assessment" ||
+      assignment.exam.assessmentType === "coding_assessment";
+    const resultsPath = isAssessment
+      ? `/assessments/${assignment.exam.labId || "general"}/${assignment.examId}/results`
+      : `/exams/${assignment.examId}/results`;
+
     if (assignment.status === "completed") {
       return {
         success: true,
-        redirectPath: `/exams/${assignment.examId}/results`,
+        redirectPath: resultsPath,
         timing: timingPayload,
       }; // Already completed
     }
@@ -104,7 +113,7 @@ export async function finishExam(input: string | FinishExamInput) {
     revalidatePath(`/exams/${assignment.examId}/session`);
     return {
       success: true,
-      redirectPath: `/exams/${assignment.examId}/results`,
+      redirectPath: resultsPath,
       timing: timingPayload,
     };
   } catch (error) {

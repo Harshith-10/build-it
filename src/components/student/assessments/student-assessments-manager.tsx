@@ -1,9 +1,7 @@
 "use client";
 
 import {
-  ArrowLeft,
   Calendar,
-  ChevronRight,
   Code2,
   FlaskConical,
   Key,
@@ -11,10 +9,11 @@ import {
   Timer,
   Trophy,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
 import { ExamCardAction } from "@/app/(student)/exams/exam-card-action";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -50,19 +49,29 @@ export interface StudentAssessmentItem {
 interface StudentAssessmentsManagerProps {
   assessments: StudentAssessmentItem[];
   serverNowMs: number;
+  initialCategory?: "lab_assessment" | "coding_assessment";
+  folderId?: string;
 }
 
 export function StudentAssessmentsManager({
   assessments,
   serverNowMs,
+  initialCategory = "lab_assessment",
+  folderId,
 }: StudentAssessmentsManagerProps) {
+  const router = useRouter();
   const [selectedCategory, setSelectedCategory] = useState<
     "lab_assessment" | "coding_assessment"
-  >("lab_assessment");
-  const [selectedLabId, setSelectedLabId] = useState<string | null>(null);
-  const [selectedCodingFolderId, setSelectedCodingFolderId] = useState<
-    string | null
-  >(null);
+  >(initialCategory);
+
+  useEffect(() => {
+    setSelectedCategory(initialCategory);
+  }, [initialCategory]);
+
+  const selectedLabId =
+    folderId && selectedCategory === "lab_assessment" ? folderId : null;
+  const selectedCodingFolderId =
+    folderId && selectedCategory === "coding_assessment" ? folderId : null;
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -126,11 +135,6 @@ export function StudentAssessmentsManager({
     return Array.from(labMap.values());
   }, [labAssessments]);
 
-  const selectedLab = useMemo(() => {
-    if (!selectedLabId) return null;
-    return labFolders.find((f) => f.id === selectedLabId) || null;
-  }, [selectedLabId, labFolders]);
-
   const displayedLabAssessments = useMemo(() => {
     return selectedLabId
       ? labAssessments.filter((a) => (a.lab?.id || "general") === selectedLabId)
@@ -173,11 +177,6 @@ export function StudentAssessmentsManager({
     return Array.from(folderMap.values());
   }, [codingAssessments]);
 
-  const selectedCodingFolder = useMemo(() => {
-    if (!selectedCodingFolderId) return null;
-    return codingFolders.find((f) => f.id === selectedCodingFolderId) || null;
-  }, [selectedCodingFolderId, codingFolders]);
-
   const displayedCodingAssessments = useMemo(() => {
     return selectedCodingFolderId
       ? codingAssessments.filter(
@@ -194,9 +193,12 @@ export function StudentAssessmentsManager({
           <button
             type="button"
             onClick={() => {
-              setSelectedCategory("lab_assessment");
-              setSelectedLabId(null);
-              setSelectedCodingFolderId(null);
+              if (folderId) {
+                router.push("/assessments");
+              } else {
+                setSelectedCategory("lab_assessment");
+                router.replace("/assessments");
+              }
             }}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
               selectedCategory === "lab_assessment"
@@ -207,16 +209,19 @@ export function StudentAssessmentsManager({
             <FlaskConical className="h-3.5 w-3.5 text-violet-500" />
             Lab Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400 font-normal">
-              {labAssessments.length}
+              {labFolders.length}
             </span>
           </button>
 
           <button
             type="button"
             onClick={() => {
-              setSelectedCategory("coding_assessment");
-              setSelectedLabId(null);
-              setSelectedCodingFolderId(null);
+              if (folderId) {
+                router.push("/assessments?category=coding_assessment");
+              } else {
+                setSelectedCategory("coding_assessment");
+                router.replace("/assessments?category=coding_assessment");
+              }
             }}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
               selectedCategory === "coding_assessment"
@@ -227,7 +232,7 @@ export function StudentAssessmentsManager({
             <Code2 className="h-3.5 w-3.5 text-cyan-500" />
             Coding Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 font-normal">
-              {codingAssessments.length}
+              {codingFolders.length}
             </span>
           </button>
         </div>
@@ -259,17 +264,9 @@ export function StudentAssessmentsManager({
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {labFolders.map((lab) => (
-                <div
+                <Link
                   key={lab.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setSelectedLabId(lab.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSelectedLabId(lab.id);
-                    }
-                  }}
+                  href={`/assessments/${lab.id}${lab.id === "general" ? "?category=lab_assessment" : ""}`}
                   className="border rounded-lg p-4 flex flex-col gap-3 hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer min-w-0 bg-card"
                 >
                   <div className="flex items-start justify-between gap-2 min-w-0">
@@ -314,7 +311,7 @@ export function StudentAssessmentsManager({
                       </span>
                     )}
                   </div>
-                </div>
+                </Link>
               ))}
             </div>
           )}
@@ -324,23 +321,6 @@ export function StudentAssessmentsManager({
       {/* ─── 3. INSIDE LAB ASSESSMENTS (CARDS GRID) ────────────────────────── */}
       {selectedCategory === "lab_assessment" && selectedLabId && (
         <div className="flex flex-col gap-3">
-          {/* Breadcrumb Header */}
-          {selectedLab && (
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-1">
-              <button
-                type="button"
-                onClick={() => setSelectedLabId(null)}
-                className="hover:text-foreground hover:underline transition-colors"
-              >
-                Lab Assessments
-              </button>
-              <ChevronRight className="h-3.5 w-3.5" />
-              <span className="text-foreground font-medium truncate">
-                {selectedLab.name}
-              </span>
-            </div>
-          )}
-
           <div className="flex items-center justify-between">
             <p className="text-xs text-muted-foreground">
               {displayedLabAssessments.length} assessment
@@ -452,6 +432,7 @@ export function StudentAssessmentsManager({
                       isSubmitted={assessment.attemptStatus === "completed"}
                       isInProgress={assessment.attemptStatus === "in_progress"}
                       serverNowMs={serverNowMs}
+                      resultsHref={`/assessments/${folderId || assessment.lab?.id || "general"}/${assessment.id}/results`}
                     />
                   </CardFooter>
                 </Card>
@@ -486,17 +467,9 @@ export function StudentAssessmentsManager({
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {codingFolders.map((folder) => (
-                <div
+                <Link
                   key={folder.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setSelectedCodingFolderId(folder.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSelectedCodingFolderId(folder.id);
-                    }
-                  }}
+                  href={`/assessments/${folder.id}${folder.id === "general" ? "?category=coding_assessment" : ""}`}
                   className="border rounded-lg p-4 flex flex-col gap-3 hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer min-w-0 bg-card"
                 >
                   <div className="flex items-start justify-between gap-2 min-w-0">
@@ -530,7 +503,7 @@ export function StudentAssessmentsManager({
                       <span>Open Folder &rarr;</span>
                     )}
                   </div>
-                </div>
+                </Link>
               ))}
             </div>
           )}
@@ -540,32 +513,6 @@ export function StudentAssessmentsManager({
       {/* ─── 5. CODING ASSESSMENTS INSIDE FOLDER ─────────────────────────── */}
       {selectedCategory === "coding_assessment" && selectedCodingFolderId && (
         <div className="flex flex-col gap-4">
-          {/* Header Banner for Selected Coding Folder */}
-          {selectedCodingFolder && (
-            <div className="flex items-center gap-2 p-3 border rounded-lg bg-card">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setSelectedCodingFolderId(null)}
-                className="gap-1.5 h-8 text-xs font-normal"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back to All Folders
-              </Button>
-              <div className="h-4 w-px bg-border" />
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-sm sm:text-base text-foreground">
-                  {selectedCodingFolder.name}
-                </span>
-                {selectedCodingFolder.description && (
-                  <span className="text-xs text-muted-foreground hidden sm:inline">
-                    — {selectedCodingFolder.description}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-
           {displayedCodingAssessments.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
               <Code2 className="h-8 w-8 text-muted-foreground/60 mb-2" />
@@ -671,6 +618,7 @@ export function StudentAssessmentsManager({
                       isSubmitted={assessment.attemptStatus === "completed"}
                       isInProgress={assessment.attemptStatus === "in_progress"}
                       serverNowMs={serverNowMs}
+                      resultsHref={`/assessments/${folderId || assessment.lab?.id || "general"}/${assessment.id}/results`}
                     />
                   </CardFooter>
                 </Card>

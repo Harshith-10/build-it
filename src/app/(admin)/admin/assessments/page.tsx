@@ -1,14 +1,22 @@
-import { PageHeader } from "@/components/admin/page-header";
 import { AssessmentsManager } from "@/components/admin/assessments/assessments-manager";
+import { PageHeader } from "@/components/admin/page-header";
 
-export default function AdminAssessmentsPage() {
+export default async function AdminAssessmentsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ category?: string }>;
+}) {
+  const { category } = await searchParams;
+  const initialCategory =
+    category === "coding_assessment" ? "coding_assessment" : "lab_assessment";
+
   return (
     <div className="flex flex-1 flex-col gap-6 min-h-0 overflow-hidden h-full">
       <PageHeader
         title="Assessments"
         description="Schedule and manage assessments"
       />
-      <AssessmentsManager isAdmin={true} />
+      <AssessmentsManager isAdmin={true} initialCategory={initialCategory} />
     </div>
   );
 }

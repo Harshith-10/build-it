@@ -1,10 +1,25 @@
 "use client";
 
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { stopShieldItLockdown } from "@/lib/shieldit/shieldit-client";
 
-export function ReturnToDashboardButton() {
+interface ReturnToDashboardButtonProps {
+  href?: string;
+  label?: string;
+}
+
+export function ReturnToDashboardButton({
+  href = "/exams",
+  label = "Return to Dashboard",
+}: ReturnToDashboardButtonProps) {
   const router = useRouter();
+
+  // Ensure extensions are unlocked once on results screen
+  useEffect(() => {
+    stopShieldItLockdown().catch(() => {});
+  }, []);
 
   const handleReturn = async () => {
     if (document.fullscreenElement) {
@@ -14,8 +29,8 @@ export function ReturnToDashboardButton() {
         );
       });
     }
-    router.push("/exams");
+    router.push(href);
   };
 
-  return <Button onClick={handleReturn}>Return to Dashboard</Button>;
+  return <Button onClick={handleReturn}>{label}</Button>;
 }

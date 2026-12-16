@@ -14,12 +14,6 @@ export type McqViolationType =
 
 const DEBOUNCE_MS = 1000;
 
-function isLinuxClient() {
-  if (typeof navigator === "undefined") return false;
-  const platform = navigator.platform ?? navigator.userAgent;
-  return /linux/i.test(platform);
-}
-
 export function useMcqSecurity({ attemptId }: { attemptId: string }) {
   const router = useRouter();
   const [warnings, setWarnings] = useState(0);
@@ -33,8 +27,6 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
 
   const reportViolation = useCallback(
     async (type: McqViolationType, isSevere: boolean, details?: string) => {
-      if (isLinuxClient()) return;
-
       const now = Date.now();
       if (now - lastViolationTime.current < DEBOUNCE_MS) return;
       lastViolationTime.current = now;
@@ -90,8 +82,6 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
   }, []);
 
   useEffect(() => {
-    if (isLinuxClient()) return;
-
     const handleVisibility = () => {
       if (document.hidden) {
         reportViolation("tab_switch", true, "Switched browser tab");

@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { toast } from "sonner";
 import {
@@ -62,7 +63,8 @@ interface AssessmentAttendanceViewProps {
   assessmentTitle: string;
   folderName: string;
   initialGroupId?: string;
-  onBack: () => void;
+  backHref?: string;
+  onBack?: () => void;
 }
 
 export function AssessmentAttendanceView({
@@ -70,6 +72,7 @@ export function AssessmentAttendanceView({
   assessmentTitle,
   folderName,
   initialGroupId,
+  backHref,
   onBack,
 }: AssessmentAttendanceViewProps) {
   const [sections, setSections] = useState<SectionOption[]>([]);
@@ -262,14 +265,24 @@ export function AssessmentAttendanceView({
     <div className="flex flex-1 flex-col gap-4 min-h-0 h-full w-full">
       {/* Breadcrumb Navigation Header */}
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <button
-          type="button"
-          onClick={onBack}
-          className="hover:text-foreground hover:underline transition-colors flex items-center gap-1"
-        >
-          <ArrowLeft className="h-3.5 w-3.5 mr-0.5" />
-          {folderName}
-        </button>
+        {backHref ? (
+          <Link
+            href={backHref}
+            className="hover:text-foreground hover:underline transition-colors flex items-center gap-1"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 mr-0.5" />
+            {folderName}
+          </Link>
+        ) : (
+          <button
+            type="button"
+            onClick={onBack}
+            className="hover:text-foreground hover:underline transition-colors flex items-center gap-1"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 mr-0.5" />
+            {folderName}
+          </button>
+        )}
         <ChevronRight className="h-3.5 w-3.5" />
         <span className="text-foreground font-medium truncate">Attendance</span>
       </div>

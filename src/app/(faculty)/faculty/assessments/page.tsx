@@ -2,9 +2,16 @@ import { PageHeader } from "@/components/admin/page-header";
 import { FacultyAssessmentsManager } from "@/components/faculty/assessments/faculty-assessments-manager";
 import { requireFacultyOrAdmin } from "@/lib/auth-access";
 
-export default async function FacultyAssessmentsPage() {
+export default async function FacultyAssessmentsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ category?: string }>;
+}) {
   const session = await requireFacultyOrAdmin();
   const isFaculty = session.user.role === "faculty";
+  const { category } = await searchParams;
+  const initialCategory =
+    category === "coding_assessment" ? "coding_assessment" : "lab_assessment";
 
   return (
     <div className="flex flex-1 flex-col gap-6 min-h-0 overflow-hidden h-full">
@@ -12,7 +19,10 @@ export default async function FacultyAssessmentsPage() {
         title="Assessments"
         description="Schedule and manage assessments"
       />
-      <FacultyAssessmentsManager canManageAttendance={isFaculty} />
+      <FacultyAssessmentsManager
+        canManageAttendance={isFaculty}
+        initialCategory={initialCategory}
+      />
     </div>
   );
 }

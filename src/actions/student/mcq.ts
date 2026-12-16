@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -29,12 +29,6 @@ import {
 } from "@/lib/mcq";
 
 const MAX_MALPRACTICE_LIMIT = 3;
-
-function isLinuxRequest(requestHeaders: Headers) {
-  const platformHeader = requestHeaders.get("sec-ch-ua-platform") ?? "";
-  const userAgent = requestHeaders.get("user-agent") ?? "";
-  return /linux/i.test(platformHeader) || /linux/i.test(userAgent);
-}
 
 async function requireStudentSession() {
   const session = await auth.api.getSession({
@@ -390,8 +384,18 @@ export async function saveMcqAnswer({
 }
 
 export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+  if (!session?.user || session.user.role !== "student") {
+    return null;
+  }
+
   const attempt = await db.query.mcqAttempts.findFirst({
-    where: eq(mcqAttempts.id, attemptId),
+    where: and(
+      eq(mcqAttempts.id, attemptId),
+      eq(mcqAttempts.userId, session.user.id),
+    ),
     with: {
       exam: true,
       answers: true,
@@ -412,9 +416,23 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
         correctCount: 0,
         completedAt: new Date(),
       })
-      .where(eq(mcqAttempts.id, attemptId))
+      .where(
+        and(
+          eq(mcqAttempts.id, attemptId),
+          eq(mcqAttempts.userId, session.user.id),
+          ne(mcqAttempts.status, "completed"),
+        ),
+      )
       .returning();
-    return updated;
+    if (updated) return updated;
+    return (
+      (await db.query.mcqAttempts.findFirst({
+        where: and(
+          eq(mcqAttempts.id, attemptId),
+          eq(mcqAttempts.userId, session.user.id),
+        ),
+      })) ?? null
+    );
   }
 
   const assignedIds = attempt.assignedQuestions.map((s) => s.questionId);
@@ -461,10 +479,24 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
       score,
       completedAt: new Date(),
     })
-    .where(eq(mcqAttempts.id, attemptId))
+    .where(
+      and(
+        eq(mcqAttempts.id, attemptId),
+        eq(mcqAttempts.userId, session.user.id),
+        ne(mcqAttempts.status, "completed"),
+      ),
+    )
     .returning();
 
-  return updated;
+  if (updated) return updated;
+  return (
+    (await db.query.mcqAttempts.findFirst({
+      where: and(
+        eq(mcqAttempts.id, attemptId),
+        eq(mcqAttempts.userId, session.user.id),
+      ),
+    })) ?? null
+  );
 }
 
 export async function finishMcqAttempt({
@@ -519,27 +551,20 @@ export async function recordMcqMalpractice({
   details?: string;
   isSevere?: boolean;
 }) {
-  const requestHeaders = await headers();
-  if (isLinuxRequest(requestHeaders)) {
-    return {
-      success: true,
-      terminated: false,
-      warningsLeft: MAX_MALPRACTICE_LIMIT,
-      ignored: true,
-    };
-  }
-
   const session = await auth.api.getSession({
-    headers: requestHeaders,
+    headers: await headers(),
   });
-  if (!session?.user) {
+  if (!session?.user || session.user.role !== "student") {
     return { success: false, terminated: false, warningsLeft: 0 };
   }
 
   const attempt = await db.query.mcqAttempts.findFirst({
-    where: eq(mcqAttempts.id, attemptId),
+    where: and(
+      eq(mcqAttempts.id, attemptId),
+      eq(mcqAttempts.userId, session.user.id),
+    ),
   });
-  if (!attempt || attempt.userId !== session.user.id) {
+  if (!attempt) {
     return { success: false, terminated: false, warningsLeft: 0 };
   }
   if (attempt.status === "completed" || attempt.isTerminated) {
@@ -551,13 +576,12 @@ export async function recordMcqMalpractice({
     };
   }
 
-  await db.insert(mcqMalpracticeEvents).values({
-    attemptId,
-    type,
-    details,
-  });
-
   if (!isSevere) {
+    await db.insert(mcqMalpracticeEvents).values({
+      attemptId,
+      type,
+      details,
+    });
     return {
       success: true,
       terminated: false,
@@ -568,36 +592,74 @@ export async function recordMcqMalpractice({
     };
   }
 
-  const nextCount = attempt.malpracticeCount + 1;
-  const shouldTerminate = nextCount >= MAX_MALPRACTICE_LIMIT;
+  const result = await db.transaction(async (tx) => {
+    const nextCountExpr = sql`${mcqAttempts.malpracticeCount} + 1`;
+    const shouldTerminateExpr = sql`${mcqAttempts.malpracticeCount} + 1 >= ${MAX_MALPRACTICE_LIMIT}`;
 
-  await db
-    .update(mcqAttempts)
-    .set({
-      malpracticeCount: nextCount,
-      isTerminated: shouldTerminate,
-      ...(shouldTerminate
-        ? {
-            status: "completed",
-            score: 0,
-            correctCount: 0,
-            completedAt: new Date(),
-          }
-        : {}),
-    })
-    .where(eq(mcqAttempts.id, attemptId));
+    const [updated] = await tx
+      .update(mcqAttempts)
+      .set({
+        malpracticeCount: nextCountExpr,
+        isTerminated: sql<boolean>`CASE WHEN ${shouldTerminateExpr} THEN true ELSE ${mcqAttempts.isTerminated} END`,
+        status: sql<
+          typeof attempt.status
+        >`CASE WHEN ${shouldTerminateExpr} THEN 'completed'::"mcq_attempt_status" ELSE ${mcqAttempts.status} END`,
+        score: sql<number>`CASE WHEN ${shouldTerminateExpr} THEN 0 ELSE ${mcqAttempts.score} END`,
+        correctCount: sql<number>`CASE WHEN ${shouldTerminateExpr} THEN 0 ELSE ${mcqAttempts.correctCount} END`,
+        completedAt: sql<Date | null>`CASE WHEN ${shouldTerminateExpr} THEN now() ELSE ${mcqAttempts.completedAt} END`,
+      })
+      .where(
+        and(
+          eq(mcqAttempts.id, attemptId),
+          eq(mcqAttempts.userId, session.user.id),
+          ne(mcqAttempts.status, "completed"),
+          eq(mcqAttempts.isTerminated, false),
+        ),
+      )
+      .returning({
+        examId: mcqAttempts.examId,
+        malpracticeCount: mcqAttempts.malpracticeCount,
+        isTerminated: mcqAttempts.isTerminated,
+      });
 
-  if (shouldTerminate) {
+    if (!updated) {
+      return { alreadyDone: true as const };
+    }
+
+    await tx.insert(mcqMalpracticeEvents).values({
+      attemptId,
+      type,
+      details,
+    });
+
+    return {
+      alreadyDone: false as const,
+      examId: updated.examId,
+      malpracticeCount: updated.malpracticeCount,
+      isTerminated: updated.isTerminated,
+    };
+  });
+
+  if (result.alreadyDone) {
+    return {
+      success: true,
+      terminated: true,
+      warningsLeft: 0,
+      redirectPath: `/mcq/${attempt.examId}/results`,
+    };
+  }
+
+  if (result.isTerminated) {
     revalidatePath("/mcq");
-    revalidatePath(`/mcq/${attempt.examId}/results`);
+    revalidatePath(`/mcq/${result.examId}/results`);
   }
 
   return {
     success: true,
-    terminated: shouldTerminate,
-    warningsLeft: Math.max(0, MAX_MALPRACTICE_LIMIT - nextCount),
-    redirectPath: shouldTerminate
-      ? `/mcq/${attempt.examId}/results`
+    terminated: result.isTerminated,
+    warningsLeft: Math.max(0, MAX_MALPRACTICE_LIMIT - result.malpracticeCount),
+    redirectPath: result.isTerminated
+      ? `/mcq/${result.examId}/results`
       : undefined,
   };
 }

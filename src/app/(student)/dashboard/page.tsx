@@ -1,12 +1,9 @@
 import { eq, inArray } from "drizzle-orm";
 import {
-  ArrowRight,
   BookOpen,
   Calendar,
   CheckCircle2,
-  Timer,
   TrendingUp,
-  Trophy,
   Zap,
 } from "lucide-react";
 import { headers } from "next/headers";
@@ -21,28 +18,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { LocalDateTimeText } from "@/components/ui/local-date-time-text";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { db } from "@/db";
 import { examAssignments, examGroups, userGroupMembers } from "@/db/schema";
 import { auth } from "@/lib/auth";
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function formatCountdown(ms: number) {
-  const totalSeconds = Math.floor(ms / 1000);
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  return { hours, minutes, seconds };
-}
-
-function getGreeting(name: string) {
-  const hour = new Date().getHours();
-  if (hour < 12) return `Good morning, ${name}! ☀️`;
-  if (hour < 17) return `Good afternoon, ${name}! 🌤️`;
-  return `Good evening, ${name}! 🌙`;
-}
+import { LocalGreeting, NextExamBanner } from "./dashboard-live-widgets";
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
@@ -117,10 +97,6 @@ export default async function DashboardPage() {
     .filter((e) => e.status === "upcoming" || e.status === "active")
     .sort((a, b) => a.effectiveStart.getTime() - b.effectiveStart.getTime())[0];
 
-  const countdown = nextExam
-    ? formatCountdown(nextExam.effectiveStart.getTime() - now.getTime())
-    : null;
-
   // ── Recent activity (last 5 submitted exams) ───────────────────────────────
   const recentActivity = examsWithStatus
     .filter((e) => e.isSubmitted)
@@ -133,9 +109,7 @@ export default async function DashboardPage() {
         {/* ── Header ── */}
         <div className="flex items-start justify-between flex-wrap gap-2">
           <div>
-            <h1 className="text-4xl font-bold tracking-tight">
-              {getGreeting(userName)}
-            </h1>
+            <LocalGreeting name={userName} />
             <p className="text-muted-foreground mt-0.5">
               Stay consistent and keep improving every day.
             </p>
@@ -144,63 +118,14 @@ export default async function DashboardPage() {
 
         {/* ── Upcoming exam banner ── */}
         {nextExam && (
-          <div className="relative overflow-hidden rounded-xl border bg-gradient-to-br from-primary/10 via-primary/5 to-background p-6">
-            <div className="absolute top-0 right-0 w-48 h-48 opacity-5">
-              <Trophy className="w-full h-full" />
-            </div>
-            <p className="text-xs font-semibold uppercase tracking-widest text-primary mb-2">
-              {nextExam.status === "active" ? "Active Exam" : "Upcoming Exam"}
-            </p>
-            <h2 className="text-xl font-bold mb-1">{nextExam.title}</h2>
-            <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground mb-4">
-              <span className="flex items-center gap-1.5">
-                <Calendar className="h-4 w-4" />
-                <LocalDateTimeText
-                  value={nextExam.effectiveStart}
-                  options={{
-                    month: "short",
-                    day: "numeric",
-                    year: "numeric",
-                    hour: "numeric",
-                    minute: "2-digit",
-                  }}
-                />
-              </span>
-              {nextExam.durationMinutes && (
-                <span className="flex items-center gap-1.5">
-                  <Timer className="h-4 w-4" />
-                  {nextExam.durationMinutes} mins
-                </span>
-              )}
-            </div>
-
-            {nextExam.status === "upcoming" && countdown && (
-              <div className="flex items-center gap-4 mb-4">
-                <p className="text-sm text-muted-foreground">Starts in</p>
-                {[
-                  { value: countdown.hours, label: "Hours" },
-                  { value: countdown.minutes, label: "Mins" },
-                  { value: countdown.seconds, label: "Secs" },
-                ].map(({ value, label }) => (
-                  <div key={label} className="text-center">
-                    <div className="text-2xl font-bold tabular-nums">
-                      {String(value).padStart(2, "0")}
-                    </div>
-                    <div className="text-xs text-muted-foreground">{label}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <Button asChild size="sm">
-              <Link href={`/exams/${nextExam.id}/onboarding`}>
-                {nextExam.status === "active"
-                  ? "Start Exam"
-                  : "View Exam Details"}
-                <ArrowRight className="ml-2 h-4 w-4" />
-              </Link>
-            </Button>
-          </div>
+          <NextExamBanner
+            examId={nextExam.id}
+            title={nextExam.title}
+            startMs={nextExam.effectiveStart.getTime()}
+            endMs={nextExam.effectiveEnd.getTime()}
+            serverNowMs={now.getTime()}
+            durationMinutes={nextExam.durationMinutes}
+          />
         )}
 
         {/* ── Stats row ── */}

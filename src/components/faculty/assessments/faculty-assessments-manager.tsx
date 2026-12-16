@@ -1,7 +1,5 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
 import {
   type ColumnDef,
   type ColumnFiltersState,
@@ -15,37 +13,32 @@ import {
   type VisibilityState,
 } from "@tanstack/react-table";
 import {
-  ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
   ClipboardCheck,
   Clock,
   Code2,
-  Download,
-  Eye,
   FlaskConical,
-  Folder,
   GraduationCap,
   Loader2,
   MoreHorizontal,
-  Plus,
   RefreshCw,
   Search,
-  Trash2,
   Users,
 } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 
 import {
-  deleteAssessmentSubmission,
-  getAssessmentSubmissions,
   getFacultyAssessments,
   scheduleAssessmentForSection,
 } from "@/actions/faculty/assessments";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DataTableColumnHeader } from "@/components/ui/data-table-column-header";
+import { DataTablePagination } from "@/components/ui/data-table-pagination";
+import { DataTableViewOptions } from "@/components/ui/data-table-view-options";
 import {
   Dialog,
   DialogContent,
@@ -77,21 +70,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { DataTableColumnHeader } from "@/components/ui/data-table-column-header";
-import { DataTableViewOptions } from "@/components/ui/data-table-view-options";
-import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
-import { AssessmentAttendanceView } from "./assessment-attendance-view";
 
 type FacultyAssessmentItem = Awaited<
   ReturnType<typeof getFacultyAssessments>
@@ -171,43 +150,31 @@ function renderStatusBadge(status: string) {
 
 export function FacultyAssessmentsManager({
   canManageAttendance = true,
+  folderId,
+  initialCategory = "lab_assessment",
 }: {
   canManageAttendance?: boolean;
+  folderId?: string;
+  initialCategory?: "lab_assessment" | "coding_assessment";
 }) {
+  const router = useRouter();
   const [assessments, setAssessments] = useState<FacultyAssessmentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<
     "lab_assessment" | "coding_assessment"
-  >("lab_assessment");
-  const [selectedLabId, setSelectedLabId] = useState<string | null>(null);
-  const [selectedCodingFolderId, setSelectedCodingFolderId] = useState<
-    string | null
-  >(null);
-  const [selectedSectionFilter, setSelectedSectionFilter] = useState<string>("all");
-  const [subSectionFilter, setSubSectionFilter] = useState<string>("all");
+  >(initialCategory);
+  const selectedLabId =
+    folderId && selectedCategory === "lab_assessment" ? folderId : null;
+  const selectedCodingFolderId =
+    folderId && selectedCategory === "coding_assessment" ? folderId : null;
+  const [selectedSectionFilter, setSelectedSectionFilter] =
+    useState<string>("all");
 
   // TanStack Table State
   const [sorting, setSorting] = useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
   const [globalFilter, setGlobalFilter] = useState("");
-
-  // Submissions View State
-  const [activeSubmissionsAssessment, setActiveSubmissionsAssessment] =
-    useState<FacultyAssessmentItem | null>(null);
-  const [activeAttendanceAssessment, setActiveAttendanceAssessment] = useState<{
-    assessment: FacultyAssessmentItem;
-    groupId?: string;
-  } | null>(null);
-  const [submissionsList, setSubmissionsList] = useState<any[]>([]);
-  const [loadingSubmissions, setLoadingSubmissions] = useState(false);
-  const [subSearchQuery, setSubSearchQuery] = useState("");
-  const [subPage, setSubPage] = useState(1);
-  const [subPageSize, setSubPageSize] = useState(10);
-  const [deleteSubTargetId, setDeleteSubTargetId] = useState<string | null>(
-    null,
-  );
-  const [deletingSub, setDeletingSub] = useState(false);
 
   // Schedule Modal state
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -219,6 +186,10 @@ export function FacultyAssessmentsManager({
   const [endTimeInput, setEndTimeInput] = useState("");
   const [pinInput, setPinInput] = useState("");
   const [submittingSchedule, setSubmittingSchedule] = useState(false);
+
+  useEffect(() => {
+    setSelectedCategory(initialCategory);
+  }, [initialCategory]);
 
   useEffect(() => {
     loadAssessments();
@@ -333,11 +304,6 @@ export function FacultyAssessmentsManager({
 
     return Array.from(folderMap.values());
   }, [codingAssessments]);
-
-  const selectedCodingFolder = useMemo(() => {
-    if (!selectedCodingFolderId) return null;
-    return codingFolders.find((f) => f.id === selectedCodingFolderId) || null;
-  }, [selectedCodingFolderId, codingFolders]);
 
   const displayedRawAssessments = useMemo(() => {
     if (selectedCategory === "lab_assessment") {
@@ -548,69 +514,6 @@ export function FacultyAssessmentsManager({
     }
   }
 
-  async function openSubmissionsView(
-    assessment: FacultyAssessmentItem,
-    groupId?: string,
-  ) {
-    setActiveSubmissionsAssessment(assessment);
-    setSubSectionFilter(groupId || "all");
-    setSubSearchQuery("");
-    setSubPage(1);
-    setLoadingSubmissions(true);
-    try {
-      const data = await getAssessmentSubmissions({
-        assessmentId: assessment.id,
-        groupId: groupId || undefined,
-      });
-      setSubmissionsList(data);
-    } catch (err) {
-      console.error(err);
-      toast.error("Failed to load submissions");
-    } finally {
-      setLoadingSubmissions(false);
-    }
-  }
-
-  async function handleFilterSubmissionsBySection(groupId: string) {
-    if (!activeSubmissionsAssessment) return;
-    setSubSectionFilter(groupId);
-    setSubPage(1);
-    setLoadingSubmissions(true);
-    try {
-      const data = await getAssessmentSubmissions({
-        assessmentId: activeSubmissionsAssessment.id,
-        groupId: groupId === "all" ? undefined : groupId,
-      });
-      setSubmissionsList(data);
-    } catch (err) {
-      console.error(err);
-      toast.error("Failed to filter submissions");
-    } finally {
-      setLoadingSubmissions(false);
-    }
-  }
-
-  async function handleDeleteSubmission() {
-    if (!deleteSubTargetId) return;
-    try {
-      setDeletingSub(true);
-      const res = await deleteAssessmentSubmission(deleteSubTargetId);
-      if (res.success) {
-        toast.success("Student submission deleted (attempt reset)");
-        setSubmissionsList((prev) =>
-          prev.filter((s) => s.id !== deleteSubTargetId),
-        );
-      } else {
-        toast.error(res.error || "Failed to delete submission");
-      }
-    } catch (err: any) {
-      toast.error(err.message || "Failed to delete submission");
-    } finally {
-      setDeletingSub(false);
-      setDeleteSubTargetId(null);
-    }
-  }
-
   // Table Columns definition matching the screenshot
   const columns = useMemo<ColumnDef<AssessmentTableRow>[]>(
     () => [
@@ -727,6 +630,10 @@ export function FacultyAssessmentsManager({
           const item = row.original.raw;
           const targetGroup = row.original.targetGroup;
           const groupId = row.original.groupId;
+          const activeFolderId = folderId || item.labId || "unassigned";
+          const groupQuery = groupId
+            ? `?groupId=${encodeURIComponent(groupId)}`
+            : "";
           return (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -737,25 +644,22 @@ export function FacultyAssessmentsManager({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {canManageAttendance && (
-                  <DropdownMenuItem
-                    onClick={() =>
-                      setActiveAttendanceAssessment({
-                        assessment: item,
-                        groupId: groupId || undefined,
-                      })
-                    }
-                  >
-                    <ClipboardCheck className="w-4 h-4 mr-2" />
-                    Attendance
+                  <DropdownMenuItem asChild>
+                    <Link
+                      href={`/faculty/assessments/${activeFolderId}/${item.id}/attendance${groupQuery}`}
+                    >
+                      <ClipboardCheck className="w-4 h-4 mr-2" />
+                      Attendance
+                    </Link>
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuItem
-                  onClick={() =>
-                    openSubmissionsView(item, groupId || undefined)
-                  }
-                >
-                  <Users className="w-4 h-4 mr-2" />
-                  Submissions
+                <DropdownMenuItem asChild>
+                  <Link
+                    href={`/faculty/assessments/${activeFolderId}/${item.id}/submissions${groupQuery}`}
+                  >
+                    <Users className="w-4 h-4 mr-2" />
+                    Submissions
+                  </Link>
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => openScheduleDialog(item, targetGroup)}
@@ -769,7 +673,7 @@ export function FacultyAssessmentsManager({
         },
       },
     ],
-    [canManageAttendance],
+    [canManageAttendance, folderId],
   );
 
   const table = useReactTable({
@@ -791,438 +695,6 @@ export function FacultyAssessmentsManager({
     getSortedRowModel: getSortedRowModel(),
   });
 
-  // Filtered submissions
-  const filteredSubmissions = useMemo(() => {
-    if (!subSearchQuery.trim()) return submissionsList;
-    const q = subSearchQuery.toLowerCase().trim();
-    return submissionsList.filter(
-      (s) =>
-        s.user?.name?.toLowerCase().includes(q) ||
-        s.user?.username?.toLowerCase().includes(q) ||
-        s.user?.email?.toLowerCase().includes(q) ||
-        s.user?.section?.toLowerCase().includes(q),
-    );
-  }, [submissionsList, subSearchQuery]);
-
-  // Paginated submissions
-  const totalSubmissions = filteredSubmissions.length;
-  const totalPages = Math.max(1, Math.ceil(totalSubmissions / subPageSize));
-  const paginatedSubmissions = useMemo(() => {
-    const start = (subPage - 1) * subPageSize;
-    return filteredSubmissions.slice(start, start + subPageSize);
-  }, [filteredSubmissions, subPage, subPageSize]);
-
-  // Export submissions to CSV
-  function handleExportCSV() {
-    if (!activeSubmissionsAssessment || filteredSubmissions.length === 0) {
-      toast.error("No submissions available to export");
-      return;
-    }
-
-    const headers = [
-      "#",
-      "Student Name",
-      "Username / Roll No",
-      "Email",
-      "Section",
-      "Status",
-      "Score",
-      "Total Marks",
-      "Malpractice Alerts",
-      "Attempted At",
-    ];
-
-    const escapeCsv = (val: unknown) => {
-      const str = String(val ?? "");
-      if (/[",\n\r]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
-      return str;
-    };
-
-    const rows = filteredSubmissions.map((s, i) => [
-      i + 1,
-      s.user?.name ?? "Unknown",
-      s.user?.username ?? "-",
-      s.user?.email ?? "-",
-      s.user?.section ?? "-",
-      s.status ?? "-",
-      s.score ?? 0,
-      (activeSubmissionsAssessment as any).gradingConfig?.totalMarks ?? 100,
-      s.malpracticeCount ?? 0,
-      s.completedAt || s.createdAt
-        ? new Date(s.completedAt || s.createdAt).toLocaleString("en-US", {
-            month: "short",
-            day: "numeric",
-            year: "numeric",
-            hour: "numeric",
-            minute: "numeric",
-          })
-        : "-",
-    ]);
-
-    const csvContent = [headers, ...rows]
-      .map((row) => row.map(escapeCsv).join(","))
-      .join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${activeSubmissionsAssessment.title.replace(/[^a-zA-Z0-9_-]/g, "_")}_Submissions.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-    toast.success("Submissions exported successfully");
-  }
-
-  // ─── ATTENDANCE IN-PLACE VIEW (FULL PAGE) ─────────────────────────────────
-  if (activeAttendanceAssessment) {
-    return (
-      <AssessmentAttendanceView
-        assessmentId={activeAttendanceAssessment.assessment.id}
-        assessmentTitle={activeAttendanceAssessment.assessment.title}
-        folderName={
-          selectedLab?.name || selectedCodingFolder?.name || "Assessments"
-        }
-        initialGroupId={activeAttendanceAssessment.groupId}
-        onBack={() => {
-          setActiveAttendanceAssessment(null);
-          loadAssessments();
-        }}
-      />
-    );
-  }
-
-  // ─── SUBMISSIONS IN-PLACE VIEW (FULL PAGE EXPANDED TABLE) ─────────────────
-  if (activeSubmissionsAssessment) {
-    return (
-      <div className="flex flex-1 flex-col gap-4 min-h-0 h-full w-full">
-        {/* Breadcrumb Navigation Header */}
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <button
-            type="button"
-            onClick={() => setActiveSubmissionsAssessment(null)}
-            className="hover:text-foreground hover:underline transition-colors flex items-center gap-1"
-          >
-            <ArrowLeft className="h-3.5 w-3.5 mr-0.5" />
-            {selectedLab?.name || "Assessments"}
-          </button>
-          <ChevronRight className="h-3.5 w-3.5" />
-          <span className="text-foreground font-medium truncate">
-            Submissions
-          </span>
-        </div>
-
-        {/* Page Title & Subtitle */}
-        <div className="flex flex-col gap-0.5">
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
-            {activeSubmissionsAssessment.title} - Submissions
-          </h2>
-          <p className="text-xs sm:text-sm text-muted-foreground">
-            View and manage student attempts
-          </p>
-        </div>
-
-        {/* Action Controls: Search & Export */}
-        <div className="flex items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-sm">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Search students..."
-              value={subSearchQuery}
-              onChange={(e) => {
-                setSubSearchQuery(e.target.value);
-                setSubPage(1);
-              }}
-              className="pl-9 h-9 text-xs sm:text-sm bg-muted/20"
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            {activeSubmissionsAssessment.assignedGroups.length > 1 && (
-              <Select
-                value={subSectionFilter}
-                onValueChange={handleFilterSubmissionsBySection}
-              >
-                <SelectTrigger className="h-9 w-44 text-xs sm:text-sm">
-                  <SelectValue placeholder="All Sections" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Assigned Sections</SelectItem>
-                  {activeSubmissionsAssessment.assignedGroups.map((g) => (
-                    <SelectItem key={g.groupId} value={g.groupId}>
-                      {g.groupName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExportCSV}
-              disabled={filteredSubmissions.length === 0}
-              className="gap-1.5 h-9 text-xs sm:text-sm"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Export Results
-            </Button>
-          </div>
-        </div>
-
-        {/* Full Expanded Data Table Container */}
-        <div className="overflow-auto rounded-lg border flex-1 min-h-0 relative bg-card">
-          <Table>
-            <TableHeader className="sticky top-0 z-10 bg-muted/80 backdrop-blur-xs">
-              <TableRow>
-                <TableHead className="w-12 text-center text-xs">#</TableHead>
-                <TableHead className="text-xs">Student</TableHead>
-                <TableHead className="text-xs">Username</TableHead>
-                <TableHead className="text-xs">Status</TableHead>
-                <TableHead className="text-xs">Score</TableHead>
-                <TableHead className="text-xs">Malpractice</TableHead>
-                <TableHead className="text-xs">Attempted</TableHead>
-                <TableHead className="w-20 text-right text-xs pr-4">
-                  Actions
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {loadingSubmissions ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={8}
-                    className="h-48 text-center text-xs text-muted-foreground"
-                  >
-                    <div className="flex items-center justify-center gap-2">
-                      <Loader2 className="h-5 w-5 animate-spin text-primary" />
-                      <span>Loading submissions...</span>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ) : paginatedSubmissions.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={8}
-                    className="h-48 text-center text-xs text-muted-foreground"
-                  >
-                    <div className="flex flex-col items-center justify-center gap-2">
-                      <GraduationCap className="h-8 w-8 text-muted-foreground/60" />
-                      <p className="font-medium text-foreground">
-                        {subSearchQuery
-                          ? "No matching student submissions found."
-                          : "No submissions recorded for this assessment yet."}
-                      </p>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ) : (
-                paginatedSubmissions.map((sub, idx) => {
-                  const serialNo = (subPage - 1) * subPageSize + idx + 1;
-                  const isCompleted = sub.status === "completed";
-                  const isInProgress = sub.status === "in_progress";
-
-                  return (
-                    <TableRow key={sub.id} className="hover:bg-muted/40">
-                      <TableCell className="text-center text-xs font-mono text-muted-foreground">
-                        {serialNo}
-                      </TableCell>
-
-                      <TableCell className="py-2.5">
-                        <div className="flex flex-col">
-                          <span className="font-medium text-xs sm:text-sm text-foreground">
-                            {sub.user?.name || "Student"}
-                          </span>
-                          <span className="text-[11px] text-muted-foreground">
-                            {sub.user?.email || "-"}
-                          </span>
-                        </div>
-                      </TableCell>
-
-                      <TableCell className="text-xs font-mono text-foreground">
-                        {sub.user?.username || "-"}
-                        {sub.user?.section && (
-                          <Badge
-                            variant="outline"
-                            className="ml-1.5 text-[10px] py-0 font-normal"
-                          >
-                            Sec {sub.user.section}
-                          </Badge>
-                        )}
-                      </TableCell>
-
-                      <TableCell>
-                        <Badge
-                          variant="secondary"
-                          className={`capitalize text-[11px] font-normal ${
-                            isCompleted
-                              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-                              : isInProgress
-                                ? "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20"
-                                : "bg-muted text-muted-foreground"
-                          }`}
-                        >
-                          {sub.status?.replace("_", " ") || "In Progress"}
-                        </Badge>
-                      </TableCell>
-
-                      <TableCell className="text-xs font-bold text-foreground">
-                        {sub.score ?? 0}
-                      </TableCell>
-
-                      <TableCell className="text-xs">
-                        {sub.malpracticeCount > 0 ? (
-                          <span className="text-destructive font-medium">
-                            {sub.malpracticeCount}
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground">0</span>
-                        )}
-                      </TableCell>
-
-                      <TableCell className="text-xs text-muted-foreground">
-                        {sub.completedAt || sub.createdAt
-                          ? new Date(
-                              sub.completedAt || sub.createdAt,
-                            ).toLocaleString("en-US", {
-                              month: "short",
-                              day: "numeric",
-                              hour: "numeric",
-                              minute: "numeric",
-                            })
-                          : "-"}
-                      </TableCell>
-
-                      <TableCell className="text-right pr-3">
-                        <Button
-                          size="icon"
-                          onClick={() => setDeleteSubTargetId(sub.id)}
-                          title="Delete submission and reset attempt"
-                          className="h-8 w-8 bg-destructive/80 hover:bg-destructive text-destructive-foreground"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })
-              )}
-            </TableBody>
-          </Table>
-        </div>
-
-        {/* Pagination Footer at the absolute bottom of page */}
-        <div className="flex items-center justify-between px-2 pt-1 pb-1">
-          <div className="text-muted-foreground flex-1 text-sm">
-            {totalSubmissions} row(s) total.
-          </div>
-          <div className="flex items-center space-x-6 lg:space-x-8">
-            <div className="flex items-center space-x-2">
-              <p className="text-sm font-medium">Rows per page</p>
-              <Select
-                value={`${subPageSize}`}
-                onValueChange={(value) => {
-                  setSubPageSize(Number(value));
-                  setSubPage(1);
-                }}
-              >
-                <SelectTrigger className="h-8 w-[70px]">
-                  <SelectValue placeholder={subPageSize} />
-                </SelectTrigger>
-                <SelectContent side="top">
-                  {[10, 20, 30, 50].map((size) => (
-                    <SelectItem key={size} value={`${size}`}>
-                      {size}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex w-[100px] items-center justify-center text-sm font-medium">
-              Page {subPage} of {totalPages}
-            </div>
-            <div className="flex items-center space-x-2">
-              <Button
-                variant="outline"
-                size="icon"
-                className="hidden size-8 lg:flex"
-                onClick={() => setSubPage(1)}
-                disabled={subPage <= 1}
-              >
-                <span className="sr-only">Go to first page</span>
-                <ChevronsLeft className="size-4" />
-              </Button>
-              <Button
-                variant="outline"
-                size="icon"
-                className="size-8"
-                onClick={() => setSubPage((p) => Math.max(1, p - 1))}
-                disabled={subPage <= 1}
-              >
-                <span className="sr-only">Go to previous page</span>
-                <ChevronLeft className="size-4" />
-              </Button>
-              <Button
-                variant="outline"
-                size="icon"
-                className="size-8"
-                onClick={() => setSubPage((p) => Math.min(totalPages, p + 1))}
-                disabled={subPage >= totalPages}
-              >
-                <span className="sr-only">Go to next page</span>
-                <ChevronRight className="size-4" />
-              </Button>
-              <Button
-                variant="outline"
-                size="icon"
-                className="hidden size-8 lg:flex"
-                onClick={() => setSubPage(totalPages)}
-                disabled={subPage >= totalPages}
-              >
-                <span className="sr-only">Go to last page</span>
-                <ChevronsRight className="size-4" />
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        {/* Confirm Delete Submission Alert Dialog */}
-        <AlertDialog
-          open={Boolean(deleteSubTargetId)}
-          onOpenChange={(open) => !open && setDeleteSubTargetId(null)}
-        >
-          <AlertDialogContent className="w-[95vw] sm:max-w-md p-4 sm:p-6">
-            <AlertDialogHeader>
-              <AlertDialogTitle className="text-base sm:text-lg">
-                Delete Submission?
-              </AlertDialogTitle>
-              <AlertDialogDescription className="text-xs sm:text-sm text-muted-foreground">
-                Are you sure you want to delete this submission? This action
-                cannot be undone.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter className="flex-col-reverse sm:flex-row gap-2 sm:gap-0">
-              <AlertDialogCancel
-                disabled={deletingSub}
-                className="text-xs sm:text-sm"
-              >
-                Cancel
-              </AlertDialogCancel>
-              <AlertDialogAction
-                onClick={handleDeleteSubmission}
-                disabled={deletingSub}
-                className="bg-destructive text-destructive-foreground hover:bg-destructive/90 text-xs sm:text-sm gap-1.5"
-              >
-                {deletingSub && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                )}
-                Delete
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      </div>
-    );
-  }
-
   // ─── MAIN ASSESSMENTS ROOT / LAB CARDS & TABLE VIEW ───────────────────────
   return (
     <div className="flex flex-1 flex-col gap-5 min-h-0 h-full w-full">
@@ -1232,10 +704,13 @@ export function FacultyAssessmentsManager({
           <button
             type="button"
             onClick={() => {
-              setSelectedCategory("lab_assessment");
-              setSelectedLabId(null);
-              setSelectedCodingFolderId(null);
               setSelectedSectionFilter("all");
+              if (folderId) {
+                router.push("/faculty/assessments");
+              } else {
+                setSelectedCategory("lab_assessment");
+                router.replace("/faculty/assessments");
+              }
             }}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
               selectedCategory === "lab_assessment"
@@ -1246,17 +721,22 @@ export function FacultyAssessmentsManager({
             <FlaskConical className="h-3.5 w-3.5 text-violet-500" />
             Lab Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400 font-normal">
-              {labAssessments.length}
+              {loading ? "-" : labFolders.length}
             </span>
           </button>
 
           <button
             type="button"
             onClick={() => {
-              setSelectedCategory("coding_assessment");
-              setSelectedLabId(null);
-              setSelectedCodingFolderId(null);
               setSelectedSectionFilter("all");
+              if (folderId) {
+                router.push("/faculty/assessments?category=coding_assessment");
+              } else {
+                setSelectedCategory("coding_assessment");
+                router.replace(
+                  "/faculty/assessments?category=coding_assessment",
+                );
+              }
             }}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
               selectedCategory === "coding_assessment"
@@ -1267,7 +747,7 @@ export function FacultyAssessmentsManager({
             <Code2 className="h-3.5 w-3.5 text-cyan-500" />
             Coding Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 font-normal">
-              {codingAssessments.length}
+              {loading ? "-" : codingFolders.length}
             </span>
           </button>
         </div>
@@ -1311,17 +791,9 @@ export function FacultyAssessmentsManager({
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {labFolders.map((lab) => (
-                <div
+                <Link
                   key={lab.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setSelectedLabId(lab.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSelectedLabId(lab.id);
-                    }
-                  }}
+                  href={`/faculty/assessments/${lab.id}${lab.id === "unassigned" ? "?category=lab_assessment" : ""}`}
                   className="border rounded-lg p-4 flex flex-col gap-3 hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer min-w-0 bg-card"
                 >
                   <div className="flex items-start justify-between gap-2 min-w-0">
@@ -1364,7 +836,7 @@ export function FacultyAssessmentsManager({
                       <span>Open Lab &rarr;</span>
                     )}
                   </div>
-                </div>
+                </Link>
               ))}
             </div>
           )}
@@ -1397,17 +869,9 @@ export function FacultyAssessmentsManager({
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {codingFolders.map((folder) => (
-                <div
+                <Link
                   key={folder.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setSelectedCodingFolderId(folder.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSelectedCodingFolderId(folder.id);
-                    }
-                  }}
+                  href={`/faculty/assessments/${folder.id}${folder.id === "unassigned" ? "?category=coding_assessment" : ""}`}
                   className="border rounded-lg p-4 flex flex-col gap-3 hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer min-w-0 bg-card"
                 >
                   <div className="flex items-start justify-between gap-2 min-w-0">
@@ -1441,7 +905,7 @@ export function FacultyAssessmentsManager({
                       <span>Open Folder &rarr;</span>
                     )}
                   </div>
-                </div>
+                </Link>
               ))}
             </div>
           )}
@@ -1452,62 +916,6 @@ export function FacultyAssessmentsManager({
       {((selectedCategory === "coding_assessment" && selectedCodingFolderId) ||
         (selectedCategory === "lab_assessment" && selectedLabId)) && (
         <div className="flex flex-1 flex-col gap-4 min-h-0 h-full w-full">
-          {/* Header Banner for Selected Coding Folder */}
-          {selectedCategory === "coding_assessment" && selectedCodingFolder && (
-            <div className="flex items-center gap-2 p-3 border rounded-lg bg-card">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setSelectedCodingFolderId(null);
-                  setSelectedSectionFilter("all");
-                }}
-                className="gap-1.5 h-8 text-xs font-normal"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back to All Folders
-              </Button>
-              <div className="h-4 w-px bg-border" />
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-sm sm:text-base text-foreground">
-                  {selectedCodingFolder.name}
-                </span>
-                {selectedCodingFolder.description && (
-                  <span className="text-xs text-muted-foreground hidden sm:inline">
-                    — {selectedCodingFolder.description}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Header Banner for Selected Lab */}
-          {selectedCategory === "lab_assessment" && selectedLab && (
-            <div className="flex items-center gap-2 p-3 border rounded-lg bg-card">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setSelectedLabId(null);
-                  setSelectedSectionFilter("all");
-                }}
-                className="gap-1.5 h-8 text-xs font-normal"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back to All Labs
-              </Button>
-              <div className="h-4 w-px bg-border" />
-              <span className="font-semibold text-sm sm:text-base text-foreground">
-                {selectedLab.name}
-              </span>
-              {selectedLab.code && (
-                <Badge variant="outline" className="font-mono text-xs">
-                  {selectedLab.code}
-                </Badge>
-              )}
-            </div>
-          )}
-
           {/* Table Toolbar: Search, Section Filter & View Options */}
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-2 flex-1 max-w-lg">
@@ -1642,7 +1050,9 @@ export function FacultyAssessmentsManager({
               {schedulingTarget &&
                 schedulingTarget.assessment.assignedGroups.length > 1 && (
                   <div className="space-y-1.5">
-                    <Label className="text-xs sm:text-sm">Student Section</Label>
+                    <Label className="text-xs sm:text-sm">
+                      Student Section
+                    </Label>
                     <Select
                       value={schedulingTarget.group.groupId}
                       onValueChange={(selectedGroupId) => {
@@ -1678,13 +1088,11 @@ export function FacultyAssessmentsManager({
                         <SelectValue placeholder="Select section" />
                       </SelectTrigger>
                       <SelectContent>
-                        {schedulingTarget.assessment.assignedGroups.map(
-                          (g) => (
-                            <SelectItem key={g.groupId} value={g.groupId}>
-                              {g.groupName}
-                            </SelectItem>
-                          ),
-                        )}
+                        {schedulingTarget.assessment.assignedGroups.map((g) => (
+                          <SelectItem key={g.groupId} value={g.groupId}>
+                            {g.groupName}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
