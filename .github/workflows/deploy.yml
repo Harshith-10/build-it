@@ -4,81 +4,31 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      command:
+        description: Command to run on the server
+        type: choice
+        options:
+          - deploy
+          - db:push
+        default: deploy
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
+  deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v2
-        with:
-          version: 10
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: 'pnpm'
-
-      - name: Cache build artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.npm
-            ${{ github.workspace }}/.next/cache
-          key: ${{ runner.os }}-nextjs-${{ hashFiles('**/pnpm-lock.yaml') }}-${{ hashFiles('**/*.js', '**/*.jsx', '**/*.ts', '**/*.tsx') }}
-          restore-keys: |
-            ${{ runner.os }}-nextjs-${{ hashFiles('**/pnpm-lock.yaml') }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build Next.js app
-        run: pnpm build
+      - name: Run remote command
         env:
-          DB_HOST: ${{ secrets.DB_HOST }}
-          DB_USER: ${{ secrets.DB_USER }}
-          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
-          DB_NAME: ${{ secrets.DB_NAME }}
-          DB_PORT: ${{ secrets.DB_PORT }}
-          DB_SSL: ${{ secrets.DB_SSL }}
-          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
-          BETTER_AUTH_URL: ${{ secrets.BETTER_AUTH_URL }}
-          JET_SERVER_URL: ${{ secrets.JET_SERVER_URL }}
-          JET_HMAC_SECRET: ${{ secrets.JET_HMAC_SECRET }}
-          JET_HMAC_KEY_ID: ${{ secrets.JET_HMAC_KEY_ID }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-
-      - name: Copy build artifacts to server
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.HOST_DNS }}
-          username: ${{ secrets.USERNAME }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          port: 22
-          # We sync the standalone build, public, and static files
-          source: ".next/,public/,package.json,pnpm-lock.yaml"
-          target: ${{ secrets.TARGET_DIR }}
-
-      - name: Finalize Deployment via SSH
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.HOST_DNS }}
-          username: ${{ secrets.USERNAME }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          port: 22
-          script_stop: true
-          script: |
-            export PATH="/home/developer/.local/share/fnm:$PATH"
-            eval "$(fnm env --shell bash)"
-            
-            cd ${{ secrets.TARGET_DIR }}
-
-            # Install only production dependencies to save space/time
-            pnpm install --prod --frozen-lockfile
-
-            # Reload PM2
-            pnpm exec pm2 reload "build-it" --update-env
+          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          HOST: ${{ secrets.HOST_DNS }}
+          USERNAME: ${{ secrets.USERNAME }}
+          COMMAND: ${{ github.event.inputs.command || 'deploy' }}
+        run: |
+          install -m 600 /dev/null ~/ssh_key
+          printf '%s\n' "$SSH_KEY" > ~/ssh_key
+          ssh -i ~/ssh_key -o StrictHostKeyChecking=accept-new "$USERNAME@$HOST" "$COMMAND"
