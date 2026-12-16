@@ -12,6 +12,7 @@ import {
   Group,
   LayoutDashboard,
   Library,
+  ListChecks,
   MessageSquare,
   Terminal,
   User,
@@ -22,15 +23,6 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type * as React from "react";
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   Sidebar,
   SidebarContent,
@@ -44,6 +36,15 @@ import {
   SidebarMenuItem,
   SidebarRail,
 } from "@/components/animate-ui/components/radix/sidebar";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { UserMenu } from "@/components/user-menu";
 
 const adminNavMain = [
@@ -76,6 +77,11 @@ const adminNavMain = [
     title: "Examinations",
     url: "/admin/exams",
     icon: GraduationCap,
+  },
+  {
+    title: "MCQ Exams",
+    url: "/admin/mcq",
+    icon: ListChecks,
   },
   {
     title: "Laboratory",
@@ -121,6 +127,11 @@ const studentNavMain = [
     icon: GraduationCap,
   },
   {
+    title: "MCQ Exams",
+    url: "/mcq",
+    icon: ListChecks,
+  },
+  {
     title: "Laboratory",
     url: "/labs",
     icon: FlaskConical,
@@ -147,6 +158,11 @@ const facultyNavMain = [
     title: "Examinations",
     url: "/faculty/exams",
     icon: GraduationCap,
+  },
+  {
+    title: "MCQ Exams",
+    url: "/faculty/mcq",
+    icon: ListChecks,
   },
   {
     title: "Laboratory",
@@ -191,7 +207,8 @@ export function AppSidebar({
 
   useEffect(() => {
     const isWindows =
-      /windows/i.test(navigator.platform) || /windows/i.test(navigator.userAgent);
+      /windows/i.test(navigator.platform) ||
+      /windows/i.test(navigator.userAgent);
 
     setShowWindowsInstaller(isWindows);
   }, []);
@@ -330,10 +347,12 @@ export function AppSidebar({
             >
               <DialogContent className="sm:max-w-3xl">
                 <DialogHeader>
-                  <DialogTitle>Keep the downloaded installer in Edge</DialogTitle>
+                  <DialogTitle>
+                    Keep the downloaded installer in Edge
+                  </DialogTitle>
                   <DialogDescription>
-                    If Microsoft Edge asks what to do with the file, choose Keep so
-                    the Cryo OS installer stays on your computer.
+                    If Microsoft Edge asks what to do with the file, choose Keep
+                    so the Cryo OS installer stays on your computer.
                   </DialogDescription>
                 </DialogHeader>
                 <div className="overflow-hidden rounded-lg border bg-muted/30">
