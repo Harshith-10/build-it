@@ -1,5 +1,38 @@
 import type { ExamCdcReportData } from "@/actions/admin/exams";
 
+export function formatCdcReportDate(endTime?: Date | string | null): string {
+  const rawDate = endTime ? new Date(endTime) : new Date();
+  const stamp = Number.isNaN(rawDate.getTime()) ? new Date() : rawDate;
+  const MONTHS = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+  ];
+  return `${stamp.getDate()} ${MONTHS[stamp.getMonth()]}, ${stamp.getFullYear()}`;
+}
+
+export function getCdcReportBaseFilename(data: ExamCdcReportData): string {
+  const rawTitle = data.assessmentName?.trim() || data.exam.title;
+  const cleanTitle =
+    rawTitle.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "Exam";
+  const cleanScope =
+    data.scopeLabel && data.scopeLabel !== "Overall"
+      ? data.scopeLabel.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "")
+      : "All_Sections";
+  return cleanScope
+    ? `${cleanTitle}_${cleanScope}_Official_Results`
+    : `${cleanTitle}_Official_Results`;
+}
+
 export async function exportExamCdcReportPDF(data: ExamCdcReportData) {
   if (typeof window === "undefined") {
     throw new Error("PDF generation is only supported in the browser");
@@ -100,23 +133,7 @@ export async function exportExamCdcReportPDF(data: ExamCdcReportData) {
   }
 
   // 5. Date (Right-aligned, exam end date)
-  const rawDate = data.exam.endTime ? new Date(data.exam.endTime) : new Date();
-  const stamp = Number.isNaN(rawDate.getTime()) ? new Date() : rawDate;
-  const MONTHS = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-  ];
-  const dateStr = `${stamp.getDate()} ${MONTHS[stamp.getMonth()]}, ${stamp.getFullYear()}`;
+  const dateStr = formatCdcReportDate(data.exam.endTime);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -144,7 +161,13 @@ export async function exportExamCdcReportPDF(data: ExamCdcReportData) {
     "Branch and Section: ",
     data.branchAndSection || data.scopeLabel || "Overall",
   );
-  if (data.weekNo) {
+  const customAssessment = data.assessmentName?.trim();
+  if (customAssessment) {
+    drawMetaLine("Assessment: ", customAssessment);
+    if (data.weekNo) {
+      drawMetaLine("Week No:", data.weekNo);
+    }
+  } else if (data.weekNo) {
     drawMetaLine("Week No:", data.weekNo);
   } else {
     drawMetaLine("Assessment: ", data.exam.title);
@@ -255,6 +278,5 @@ export async function exportExamCdcReportPDF(data: ExamCdcReportData) {
   doc.text("DEAN, CDC", pageWidth - marginR, sigY, { align: "right" });
 
   // Download directly
-  const cleanTitle = data.exam.title.replace(/[^a-zA-Z0-9]/g, "_") || "Exam";
-  doc.save(`${cleanTitle}_Official_Results.pdf`);
+  doc.save(`${getCdcReportBaseFilename(data)}.pdf`);
 }

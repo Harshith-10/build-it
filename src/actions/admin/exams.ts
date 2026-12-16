@@ -12,6 +12,7 @@ import {
 import { user } from "@/db/schema/auth";
 import type { GradingConfigMap, StrategyConfig } from "@/db/schema/exams";
 import { examAttendance, examGroupFaculty, examGroups, examModerators, exams } from "@/db/schema/exams";
+import { labGroupFaculty } from "@/db/schema/labs";
 import { questions } from "@/db/schema/questions";
 import { examCollections } from "@/db/schema/question-collections";
 import { userGroupMembers, userGroups } from "@/db/schema/groups";
@@ -2690,6 +2691,11 @@ export async function postExamAttendance(
 // getAvailableExamSections
 // ---------------------------------------------------------------------------
 
+function isGlobalGroupName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower === "all" || lower === "all users" || lower === "all user";
+}
+
 export async function getAvailableExamSections(
   examId: string,
 ): Promise<{ id: string; name: string }[]> {
@@ -2710,12 +2716,17 @@ export async function getAvailableExamSections(
 
     if (!exam) return [];
 
-    let matchedGroups = exam.groups
-      .map((g) => ({ id: g.group.id, name: g.group.name }))
-      .filter((g) => {
-        const lower = g.name.trim().toLowerCase();
-        return lower !== "all" && lower !== "all users" && lower !== "all user";
-      });
+    const deduped = new Map<string, { id: string; name: string }>();
+    let hasGlobalGroup = false;
+    for (const g of exam.groups) {
+      if (isGlobalGroupName(g.group.name)) {
+        hasGlobalGroup = true;
+      } else if (!deduped.has(g.group.id)) {
+        deduped.set(g.group.id, { id: g.group.id, name: g.group.name });
+      }
+    }
+
+    let matchedGroups = Array.from(deduped.values());
 
     if (session.user.role === "faculty" && exam.ownerId !== session.user.id) {
       const assigned = await db.query.examGroupFaculty.findMany({
@@ -2725,9 +2736,63 @@ export async function getAvailableExamSections(
         ),
         columns: { groupId: true },
       });
-      if (assigned.length > 0) {
-        const assignedIds = new Set(assigned.map((a) => a.groupId));
-        matchedGroups = matchedGroups.filter((g) => assignedIds.has(g.id));
+      const assignedIds = new Set(assigned.map((a) => a.groupId));
+      matchedGroups = matchedGroups.filter((g) => assignedIds.has(g.id));
+      return matchedGroups;
+    }
+
+    // Fallback for exams assigned to "All" / global group or with no specific groups
+    if (matchedGroups.length === 0) {
+      const participantGroups = await db
+        .selectDistinct({
+          id: userGroups.id,
+          name: userGroups.name,
+        })
+        .from(examAssignments)
+        .innerJoin(
+          userGroupMembers,
+          eq(userGroupMembers.userId, examAssignments.userId),
+        )
+        .innerJoin(userGroups, eq(userGroups.id, userGroupMembers.groupId))
+        .where(eq(examAssignments.examId, examId));
+
+      matchedGroups = participantGroups
+        .filter((g) => !isGlobalGroupName(g.name))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      if (matchedGroups.length === 0 && hasGlobalGroup) {
+        const allGroups = await db.query.userGroups.findMany({
+          columns: { id: true, name: true },
+        });
+        matchedGroups = allGroups
+          .filter((g) => !isGlobalGroupName(g.name))
+          .sort((a, b) => a.name.localeCompare(b.name));
+      }
+
+      if (matchedGroups.length === 0) {
+        const participantUsers = await db
+          .selectDistinct({
+            branch: user.branch,
+            section: user.section,
+          })
+          .from(examAssignments)
+          .innerJoin(user, eq(user.id, examAssignments.userId))
+          .where(eq(examAssignments.examId, examId));
+
+        const branchSections = new Map<string, { id: string; name: string }>();
+        for (const u of participantUsers) {
+          const branch = u.branch?.trim();
+          const section = u.section?.trim() || "";
+          if (!branch) continue;
+          const id = `bs:${branch}::${section}`;
+          const name = section ? `${branch} - ${section}` : branch;
+          if (!branchSections.has(id)) {
+            branchSections.set(id, { id, name });
+          }
+        }
+        matchedGroups = Array.from(branchSections.values()).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
       }
     }
 
@@ -2802,6 +2867,7 @@ export type ExamCdcReportData = {
   branchAndSection: string;
   courseHeader: string;
   resultHeader: string;
+  assessmentName?: string;
   weekNo: string | null;
   topic: string;
   batch: string;
@@ -2835,7 +2901,10 @@ export type ExamCdcReportData = {
   }[];
 };
 
-export async function getExamCdcReportData(examId: string): Promise<{
+export async function getExamCdcReportData(
+  examId: string,
+  groupId?: string,
+): Promise<{
   success: boolean;
   data?: ExamCdcReportData;
   error?: string;
@@ -2861,7 +2930,10 @@ export async function getExamCdcReportData(examId: string): Promise<{
       return { success: false, error: "Exam not found" };
     }
 
+    const requestedGroupId = groupId && groupId !== "all" ? groupId : undefined;
     let studentIdsFilter: string[] | undefined = undefined;
+    let branchSectionFilter: { branch: string; section: string } | undefined = undefined;
+    let selectedFilterGroupIds: string[] | undefined = undefined;
     let scopeLabel = "Overall";
     let effectiveEndTime: Date | string = selectedExam.endTime;
     const isFaculty = !access.isAdmin && access.examRecord.ownerId !== access.session.user.id;
@@ -2876,7 +2948,16 @@ export async function getExamCdcReportData(examId: string): Promise<{
       });
 
       if (assignedSections.length > 0) {
-        const groupIds = assignedSections.map((s) => s.groupId);
+        const assignedGroupIds = assignedSections.map((s) => s.groupId);
+        if (requestedGroupId && !assignedGroupIds.includes(requestedGroupId)) {
+          return {
+            success: false,
+            error: "Forbidden: you are not assigned to this section.",
+          };
+        }
+
+        const groupIds = requestedGroupId ? [requestedGroupId] : assignedGroupIds;
+        selectedFilterGroupIds = groupIds;
         const groups = await db.query.userGroups.findMany({
           where: inArray(userGroups.id, groupIds),
           columns: { name: true },
@@ -2906,9 +2987,62 @@ export async function getExamCdcReportData(examId: string): Promise<{
           error: "You are not assigned to any group or section for this exam.",
         };
       }
+    } else if (requestedGroupId) {
+      if (requestedGroupId.startsWith("bs:")) {
+        const [branchPart = "", sectionPart = ""] = requestedGroupId
+          .slice(3)
+          .split("::");
+        branchSectionFilter = { branch: branchPart, section: sectionPart };
+        scopeLabel = sectionPart ? `${branchPart} - ${sectionPart}` : branchPart;
+      } else {
+        const matchedExamGroup = selectedExam.groups.find(
+          (g) => g.group.id === requestedGroupId,
+        );
+        const hasOnlyGlobalOrNoGroups = selectedExam.groups.every((g) =>
+          isGlobalGroupName(g.group.name),
+        );
+
+        let targetGroupName = matchedExamGroup?.group.name;
+        if (!targetGroupName && hasOnlyGlobalOrNoGroups) {
+          const fallbackGroup = await db.query.userGroups.findFirst({
+            where: eq(userGroups.id, requestedGroupId),
+            columns: { id: true, name: true },
+          });
+          if (fallbackGroup && !isGlobalGroupName(fallbackGroup.name)) {
+            targetGroupName = fallbackGroup.name;
+          }
+        }
+
+        if (!targetGroupName) {
+          return {
+            success: false,
+            error: "Selected section is not assigned to this exam.",
+          };
+        }
+
+        selectedFilterGroupIds = [requestedGroupId];
+        scopeLabel = targetGroupName;
+
+        const members = await db.query.userGroupMembers.findMany({
+          where: eq(userGroupMembers.groupId, requestedGroupId),
+          columns: { userId: true },
+        });
+        studentIdsFilter = members.map((m) => m.userId);
+
+        const groupSchedule = await db.query.examGroups.findFirst({
+          where: and(
+            eq(examGroups.examId, examId),
+            eq(examGroups.groupId, requestedGroupId),
+          ),
+          columns: { endTime: true },
+        });
+        if (groupSchedule?.endTime) {
+          effectiveEndTime = groupSchedule.endTime;
+        }
+      }
     }
 
-    const assignmentsData = await db
+    const rawAssignmentsData = await db
       .select({
         assignment: examAssignments,
         user: user,
@@ -2925,6 +3059,17 @@ export async function getExamCdcReportData(examId: string): Promise<{
               : undefined,
         ),
       );
+
+    const assignmentsData = branchSectionFilter
+      ? rawAssignmentsData.filter((r) => {
+          const uBranch = r.user.branch?.trim() || "";
+          const uSection = r.user.section?.trim() || "";
+          return (
+            uBranch === branchSectionFilter.branch &&
+            uSection === branchSectionFilter.section
+          );
+        })
+      : rawAssignmentsData;
 
     const gradingStrategy = selectedExam.gradingStrategy;
     const gradingConfig = selectedExam.gradingConfig as Record<string, any> | undefined;
@@ -3082,38 +3227,75 @@ export async function getExamCdcReportData(examId: string): Promise<{
       others: branchSummary.reduce((acc, b) => acc + b.others, 0),
     };
 
-    // Fetch faculty name for metadata
-    let facultyName = access.session.user.role === "faculty" ? (access.session.user.name || "") : "";
-    if (!facultyName) {
-      const assignedFacultyList = await db.query.examGroupFaculty.findMany({
-        where: eq(examGroupFaculty.examId, examId),
+    // Resolve faculty assigned to the selected section (or exam sections)
+    let facultyName = "";
+    const assignedFacultyList = await db.query.examGroupFaculty.findMany({
+      where:
+        selectedFilterGroupIds && selectedFilterGroupIds.length > 0
+          ? and(
+              eq(examGroupFaculty.examId, examId),
+              inArray(examGroupFaculty.groupId, selectedFilterGroupIds),
+            )
+          : eq(examGroupFaculty.examId, examId),
+      with: {
+        faculty: {
+          columns: { name: true },
+        },
+      },
+    });
+    const examFacultyNames = Array.from(
+      new Set(assignedFacultyList.map((f) => f.faculty.name).filter(Boolean)),
+    );
+    if (examFacultyNames.length > 0) {
+      facultyName = examFacultyNames.join(", ");
+    }
+
+    if (!facultyName && selectedExam.labId) {
+      const labFacultyList = await db.query.labGroupFaculty.findMany({
+        where:
+          selectedFilterGroupIds && selectedFilterGroupIds.length > 0
+            ? and(
+                eq(labGroupFaculty.labId, selectedExam.labId),
+                inArray(labGroupFaculty.groupId, selectedFilterGroupIds),
+              )
+            : eq(labGroupFaculty.labId, selectedExam.labId),
         with: {
           faculty: {
             columns: { name: true },
           },
         },
       });
-      const names = assignedFacultyList.map((f) => f.faculty.name).filter(Boolean);
-      if (names.length > 0) {
-        facultyName = names.join(", ");
+      const labFacultyNames = Array.from(
+        new Set(labFacultyList.map((f) => f.faculty.name).filter(Boolean)),
+      );
+      if (labFacultyNames.length > 0) {
+        facultyName = labFacultyNames.join(", ");
       }
     }
+
+    if (!facultyName && isFaculty) {
+      facultyName = access.session.user.name || "";
+    }
+
     if (!facultyName && selectedExam.ownerId) {
       const owner = await db.query.user.findFirst({
         where: eq(user.id, selectedExam.ownerId),
-        columns: { name: true },
+        columns: { name: true, role: true },
       });
-      facultyName = owner?.name || "";
+      if (owner?.role === "faculty" && owner.name) {
+        facultyName = owner.name;
+      }
     }
+
     if (!facultyName) {
-      facultyName = access.session.user.name || "Faculty Incharge";
+      facultyName = "Faculty Incharge";
     }
 
     const topic = selectedExam.description?.trim() || selectedExam.title;
 
     // Resolve Branch and Section from assigned groups or student metadata
     let branchAndSection = scopeLabel;
-    if (!isFaculty) {
+    if (!isFaculty && !requestedGroupId) {
       const nonGlobalGroups = selectedExam.groups
         .map((g) => g.group.name)
         .filter((name) => {

@@ -246,7 +246,15 @@ export const createColumns = (
               <Users className="w-4 h-4 mr-2" />
               View Submissions
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={handleDownloadCdcReport}>
+            <DropdownMenuItem
+              onClick={() => {
+                if (basePath === "/admin") {
+                  router.push(`${basePath}/exams/${exam.id}/report`);
+                } else {
+                  handleDownloadCdcReport();
+                }
+              }}
+            >
               <FileText className="w-4 h-4 mr-2" />
               View Report
             </DropdownMenuItem>
