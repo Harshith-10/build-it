@@ -34,10 +34,10 @@ const EXAM_DETAILS = {
   endTime: new Date(`${EXAM_DATE}T17:00:00+05:30`),
   durationMinutes: 90,
   strategyType: "random_n" as const,
-  strategyConfig: { count: 3, collectionIds: [] },
+  strategyConfig: { count: 3 },
   gradingStrategy: "count_based" as const,
   gradingConfig: {
-    thresholds: [
+    rules: [
       { count: 1, marks: 20 },
       { count: 2, marks: 40 },
       { count: 3, marks: 50 },

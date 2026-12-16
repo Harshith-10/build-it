@@ -1,7 +1,7 @@
 import { eq, ilike } from "drizzle-orm";
 import inquirer from "inquirer";
-import { db } from "../../src/db";
-import { questions } from "../../src/db/schema/questions";
+import { db } from "@/db";
+import { questions } from "@/db/schema/questions";
 
 async function deleteProblem() {
   console.log("🗑️  Delete Problem");
