@@ -1,16 +1,8 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { config as loadEnv } from "dotenv";
+import "dotenv/config";
 import { sql } from "drizzle-orm";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, "..");
-
-loadEnv({ path: path.join(REPO_ROOT, ".env") });
+import { db } from "../src/db";
 
 async function main() {
-  const { db } = await import("../src/db");
   console.log("Creating MCQ Examinations enums and tables (idempotent)...");
 
   await db.execute(sql`
