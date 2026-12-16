@@ -1,11 +1,16 @@
-import { config } from "dotenv";
-
-config({ path: ".env.local" });
-
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { config as loadEnv } from "dotenv";
 import { sql } from "drizzle-orm";
-import { db } from "../src/db";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, "..");
+
+loadEnv({ path: path.join(REPO_ROOT, ".env") });
 
 async function main() {
+  const { db } = await import("../src/db");
   console.log("Creating MCQ Examinations enums and tables (idempotent)...");
 
   await db.execute(sql`
@@ -39,6 +44,7 @@ async function main() {
       "start_time" timestamp NOT NULL,
       "end_time" timestamp NOT NULL,
       "duration_minutes" integer NOT NULL,
+      "time_per_question_minutes" double precision,
       "question_count" integer NOT NULL,
       "marks_per_question" double precision DEFAULT 1 NOT NULL,
       "shuffle_mode" "mcq_shuffle_mode" DEFAULT 'both' NOT NULL,
@@ -58,7 +64,9 @@ async function main() {
       "option_b" text NOT NULL,
       "option_c" text NOT NULL,
       "option_d" text NOT NULL,
+      "question_type" text DEFAULT 'single' NOT NULL,
       "correct_option" "mcq_option_key" NOT NULL,
+      "correct_options" jsonb DEFAULT '[]'::jsonb NOT NULL,
       "created_at" timestamp DEFAULT now() NOT NULL
     );
   `);
@@ -121,6 +129,7 @@ async function main() {
       "attempt_id" uuid NOT NULL,
       "question_id" uuid NOT NULL,
       "selected_option" "mcq_option_key",
+      "selected_options" jsonb DEFAULT '[]'::jsonb NOT NULL,
       "marked_for_review" boolean DEFAULT false NOT NULL,
       "updated_at" timestamp DEFAULT now() NOT NULL,
       CONSTRAINT "mcq_attempt_answers_attempt_id_question_id_unique" UNIQUE("attempt_id","question_id")
@@ -163,6 +172,22 @@ async function main() {
       END $$;
     `);
   }
+
+  await db.execute(sql`
+    ALTER TABLE "mcq_exams"
+      ADD COLUMN IF NOT EXISTS "time_per_question_minutes" double precision;
+  `);
+
+  await db.execute(sql`
+    ALTER TABLE "mcq_questions"
+      ADD COLUMN IF NOT EXISTS "question_type" text DEFAULT 'single' NOT NULL,
+      ADD COLUMN IF NOT EXISTS "correct_options" jsonb DEFAULT '[]'::jsonb NOT NULL;
+  `);
+
+  await db.execute(sql`
+    ALTER TABLE "mcq_attempt_answers"
+      ADD COLUMN IF NOT EXISTS "selected_options" jsonb DEFAULT '[]'::jsonb NOT NULL;
+  `);
 
   console.log("MCQ Examinations tables created successfully!");
   process.exit(0);
