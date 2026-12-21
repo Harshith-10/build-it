@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/admin/page-header";
 import { CreateUserDialog } from "@/components/admin/users/create-user-dialog";
 import { UserImportWizard } from "@/components/admin/users/import-wizard";
+import { ResetAllSessionsButton } from "@/components/admin/users/reset-all-sessions-button";
 import { UsersTable } from "@/components/admin/users/users-table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -30,7 +31,12 @@ export default function UsersPage() {
       <PageHeader
         title="Users"
         description="Manage platform users and bulk import"
-        actions={<CreateUserDialog />}
+        actions={
+          <div className="flex items-center gap-2">
+            <ResetAllSessionsButton />
+            <CreateUserDialog />
+          </div>
+        }
       />
       <Tabs
         defaultValue="manage"
