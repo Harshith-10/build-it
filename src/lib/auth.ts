@@ -9,7 +9,9 @@ import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { session, user } from "@/db/schema/auth";
 
-const IDLE_SESSION_SECONDS = 20 * 60;
+// Keep server expiry slightly above the 20m client idle guard + 2m refresh interval
+// so an active user's server session cannot expire before the client idle timer fires.
+const IDLE_SESSION_SECONDS = 22 * 60;
 const SESSION_REFRESH_AGE_SECONDS = 60;
 const ACTIVE_SESSION_ERROR_MESSAGE =
   "Already logged in elsewhere. Sign out or ask faculty to reset.";
@@ -84,7 +86,7 @@ export const auth = betterAuth({
 
           const now = new Date();
 
-          await db.transaction(async (tx) => {
+          const shouldReject = await db.transaction(async (tx) => {
             // Serialize concurrent sign-ins that passed `before` simultaneously
             await tx.execute(
               sql`SELECT pg_advisory_xact_lock(hashtext(${createdSession.userId}))`,
@@ -117,11 +119,18 @@ export const auth = betterAuth({
               await tx
                 .delete(session)
                 .where(eq(session.id, createdSession.id));
-              throw new APIError("FORBIDDEN", {
-                message: ACTIVE_SESSION_ERROR_MESSAGE,
-              });
+              return true;
             }
+
+            return false;
           });
+
+          // Throw outside the transaction so the duplicate-session delete commits
+          if (shouldReject) {
+            throw new APIError("FORBIDDEN", {
+              message: ACTIVE_SESSION_ERROR_MESSAGE,
+            });
+          }
         },
       },
     },

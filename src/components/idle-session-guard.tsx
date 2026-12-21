@@ -5,7 +5,7 @@ import { authClient } from "@/lib/auth-client";
 
 const IDLE_TIMEOUT_MS = 20 * 60 * 1000;
 const ACTIVITY_THROTTLE_MS = 1000;
-const SERVER_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+const SERVER_REFRESH_INTERVAL_MS = 2 * 60 * 1000;
 export const IDLE_ACTIVITY_STORAGE_KEY = "buildit_last_activity_at";
 
 const ACTIVITY_EVENTS = [
