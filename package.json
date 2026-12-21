@@ -13,7 +13,8 @@
     "db:push": "drizzle-kit push",
     "seed:questions": "tsx scripts/seed-questions.ts",
     "test:jet-hmac-v2": "tsx scripts/test-jet-hmac-v2.ts",
-    "test:shieldit-security": "tsx scripts/test-shieldit-security.ts"
+    "test:shieldit-security": "tsx scripts/test-shieldit-security.ts",
+    "test:admin-dashboard": "tsx scripts/test-admin-dashboard.ts"
   },
   "dependencies": {
     "@codemirror/lang-cpp": "^6.0.3",
