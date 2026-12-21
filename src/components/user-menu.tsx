@@ -33,6 +33,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { clearIdleActivityStorage } from "@/components/idle-session-guard";
 import { authClient, useSession } from "@/lib/auth-client";
 import { clearExamStorage } from "@/stores/exam-store";
 
@@ -136,6 +137,7 @@ export function UserMenu() {
               variant="destructive"
               onClick={async () => {
                 clearExamStorage();
+                clearIdleActivityStorage();
                 await authClient.signOut();
                 router.push("/auth/sign-in");
               }}

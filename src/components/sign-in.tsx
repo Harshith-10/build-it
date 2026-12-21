@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { IDLE_ACTIVITY_STORAGE_KEY } from "@/components/idle-session-guard";
 import { signIn } from "@/lib/auth-client";
 
 const signInSchema = z.object({
@@ -63,6 +64,11 @@ export default function SignIn() {
         setError(null);
       },
       onSuccess: () => {
+        try {
+          localStorage.setItem(IDLE_ACTIVITY_STORAGE_KEY, String(Date.now()));
+        } catch {
+          // Ignore storage access errors
+        }
         toast.success("Login successful");
         router.push("/redirect");
         router.refresh();

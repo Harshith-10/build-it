@@ -5,12 +5,23 @@ import { nextCookies } from "better-auth/next-js";
 import { username } from "better-auth/plugins";
 import { admin } from "better-auth/plugins/admin";
 import { defaultRoles } from "better-auth/plugins/admin/access";
-import { and, eq, gt, lte } from "drizzle-orm";
+import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { session, user } from "@/db/schema/auth";
 
 const IDLE_SESSION_SECONDS = 20 * 60;
 const SESSION_REFRESH_AGE_SECONDS = 60;
+const ACTIVE_SESSION_ERROR_MESSAGE =
+  "Already logged in elsewhere. Sign out or ask faculty to reset.";
+
+async function isStudentAccount(userId: string): Promise<boolean> {
+  const targetUser = await db.query.user.findFirst({
+    where: eq(user.id, userId),
+    columns: { role: true },
+  });
+
+  return (targetUser?.role ?? "student") === "student";
+}
 
 type AppAdminRoles = {
   admin: typeof defaultRoles.admin;
@@ -30,42 +41,87 @@ export const auth = betterAuth({
     session: {
       create: {
         before: async (newSession) => {
-          const targetUser = await db.query.user.findFirst({
-            where: eq(user.id, newSession.userId),
-            columns: { role: true },
-          });
-
-          const role = targetUser?.role ?? "student";
-          if (role !== "student") {
+          if (!(await isStudentAccount(newSession.userId))) {
             return;
           }
 
           const now = new Date();
 
-          // Clean up expired sessions first so idle/expired logins never block a fresh login
-          await db
-            .delete(session)
-            .where(
-              and(
-                eq(session.userId, newSession.userId),
-                lte(session.expiresAt, now),
-              ),
+          await db.transaction(async (tx) => {
+            await tx.execute(
+              sql`SELECT pg_advisory_xact_lock(hashtext(${newSession.userId}))`,
             );
 
-          const activeSession = await db.query.session.findFirst({
-            where: and(
-              eq(session.userId, newSession.userId),
-              gt(session.expiresAt, now),
-            ),
-            columns: { id: true },
-          });
+            // Clean up expired sessions first so idle/expired logins never block a fresh login
+            await tx
+              .delete(session)
+              .where(
+                and(
+                  eq(session.userId, newSession.userId),
+                  lte(session.expiresAt, now),
+                ),
+              );
 
-          if (activeSession) {
-            throw new APIError("FORBIDDEN", {
-              message:
-                "Already logged in elsewhere. Sign out or ask faculty to reset.",
+            const activeSession = await tx.query.session.findFirst({
+              where: and(
+                eq(session.userId, newSession.userId),
+                gt(session.expiresAt, now),
+              ),
+              columns: { id: true },
             });
+
+            if (activeSession) {
+              throw new APIError("FORBIDDEN", {
+                message: ACTIVE_SESSION_ERROR_MESSAGE,
+              });
+            }
+          });
+        },
+        after: async (createdSession) => {
+          if (!(await isStudentAccount(createdSession.userId))) {
+            return;
           }
+
+          const now = new Date();
+
+          await db.transaction(async (tx) => {
+            // Serialize concurrent sign-ins that passed `before` simultaneously
+            await tx.execute(
+              sql`SELECT pg_advisory_xact_lock(hashtext(${createdSession.userId}))`,
+            );
+
+            await tx
+              .delete(session)
+              .where(
+                and(
+                  eq(session.userId, createdSession.userId),
+                  lte(session.expiresAt, now),
+                ),
+              );
+
+            const activeSessions = await tx
+              .select({ id: session.id })
+              .from(session)
+              .where(
+                and(
+                  eq(session.userId, createdSession.userId),
+                  gt(session.expiresAt, now),
+                ),
+              )
+              .orderBy(asc(session.createdAt), asc(session.id));
+
+            if (
+              activeSessions.length > 1 &&
+              activeSessions[0]?.id !== createdSession.id
+            ) {
+              await tx
+                .delete(session)
+                .where(eq(session.id, createdSession.id));
+              throw new APIError("FORBIDDEN", {
+                message: ACTIVE_SESSION_ERROR_MESSAGE,
+              });
+            }
+          });
         },
       },
     },

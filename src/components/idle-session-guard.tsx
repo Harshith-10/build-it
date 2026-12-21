@@ -5,7 +5,8 @@ import { authClient } from "@/lib/auth-client";
 
 const IDLE_TIMEOUT_MS = 20 * 60 * 1000;
 const ACTIVITY_THROTTLE_MS = 1000;
-const STORAGE_KEY = "buildit_last_activity_at";
+const SERVER_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+export const IDLE_ACTIVITY_STORAGE_KEY = "buildit_last_activity_at";
 
 const ACTIVITY_EVENTS = [
   "mousemove",
@@ -16,12 +17,41 @@ const ACTIVITY_EVENTS = [
   "pointerdown",
 ] as const;
 
+function readStoredActivity(): number | null {
+  try {
+    const raw = localStorage.getItem(IDLE_ACTIVITY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredActivity(timestamp: number): void {
+  try {
+    localStorage.setItem(IDLE_ACTIVITY_STORAGE_KEY, String(timestamp));
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function clearIdleActivityStorage(): void {
+  try {
+    localStorage.removeItem(IDLE_ACTIVITY_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 /**
- * Tracks user activity across same-origin tabs and immediately signs out
- * and redirects to /auth/sign-in after 20 minutes of inactivity.
+ * Tracks user activity across same-origin tabs, periodically keeps the server
+ * session alive while the user is actively interacting, and immediately signs
+ * out + redirects to /auth/sign-in after 20 minutes of inactivity.
  */
 export function IdleSessionGuard() {
   const lastActivityRef = useRef<number>(Date.now());
+  const lastServerRefreshRef = useRef<number>(Date.now());
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const signingOutRef = useRef<boolean>(false);
 
@@ -35,6 +65,27 @@ export function IdleSessionGuard() {
       // Proceed to sign-in even if the session was already invalidated on the server
     } finally {
       window.location.assign("/auth/sign-in?reason=idle");
+    }
+  }, []);
+
+  const syncServerSessionIfNeeded = useCallback(async (now: number) => {
+    if (
+      signingOutRef.current ||
+      now - lastServerRefreshRef.current < SERVER_REFRESH_INTERVAL_MS
+    ) {
+      return;
+    }
+
+    lastServerRefreshRef.current = now;
+
+    try {
+      const res = await authClient.getSession();
+      if (!res.error && !res.data && !signingOutRef.current) {
+        signingOutRef.current = true;
+        window.location.assign("/auth/sign-in");
+      }
+    } catch {
+      // Ignore transient network errors; server actions still enforce auth
     }
   }, []);
 
@@ -52,14 +103,9 @@ export function IdleSessionGuard() {
     }
 
     timeoutRef.current = setTimeout(() => {
-      // Re-check against shared tab timestamp before logging out
-      try {
-        const stored = Number(localStorage.getItem(STORAGE_KEY) || "0");
-        if (stored > lastActivityRef.current) {
-          lastActivityRef.current = stored;
-        }
-      } catch {
-        // Ignore storage access errors
+      const stored = readStoredActivity();
+      if (stored && stored > lastActivityRef.current) {
+        lastActivityRef.current = stored;
       }
 
       if (Date.now() - lastActivityRef.current >= IDLE_TIMEOUT_MS) {
@@ -72,11 +118,17 @@ export function IdleSessionGuard() {
 
   useEffect(() => {
     const now = Date.now();
-    lastActivityRef.current = now;
-    try {
-      localStorage.setItem(STORAGE_KEY, String(now));
-    } catch {
-      // Ignore storage access errors
+    const stored = readStoredActivity();
+
+    if (stored !== null) {
+      if (now - stored >= IDLE_TIMEOUT_MS) {
+        void performIdleLogout();
+        return;
+      }
+      lastActivityRef.current = stored;
+    } else {
+      lastActivityRef.current = now;
+      writeStoredActivity(now);
     }
 
     const recordActivity = () => {
@@ -86,29 +138,22 @@ export function IdleSessionGuard() {
         return;
       }
       lastActivityRef.current = current;
-      try {
-        localStorage.setItem(STORAGE_KEY, String(current));
-      } catch {
-        // Ignore storage access errors
-      }
+      writeStoredActivity(current);
       scheduleCheck();
+      void syncServerSessionIfNeeded(current);
     };
 
     const handleVisibilityOrFocus = () => {
       if (signingOutRef.current) return;
-      try {
-        const stored = Number(localStorage.getItem(STORAGE_KEY) || "0");
-        if (stored > lastActivityRef.current) {
-          lastActivityRef.current = stored;
-        }
-      } catch {
-        // Ignore storage access errors
+      const storedTimestamp = readStoredActivity();
+      if (storedTimestamp && storedTimestamp > lastActivityRef.current) {
+        lastActivityRef.current = storedTimestamp;
       }
       scheduleCheck();
     };
 
     const handleStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY || !event.newValue) return;
+      if (event.key !== IDLE_ACTIVITY_STORAGE_KEY || !event.newValue) return;
       const updated = Number(event.newValue);
       if (Number.isFinite(updated) && updated > lastActivityRef.current) {
         lastActivityRef.current = updated;
@@ -136,7 +181,7 @@ export function IdleSessionGuard() {
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
       window.removeEventListener("storage", handleStorage);
     };
-  }, [scheduleCheck]);
+  }, [performIdleLogout, scheduleCheck, syncServerSessionIfNeeded]);
 
   return null;
 }
