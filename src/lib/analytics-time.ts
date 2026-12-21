@@ -1,3 +1,5 @@
+export const ANALYTICS_TIME_ZONE = "Asia/Kolkata";
+
 export type Timeframe = "today" | "7d" | "30d";
 
 export interface TrendDataPoint {
@@ -34,10 +36,11 @@ export interface DashboardAnalyticsResponse {
 }
 
 export interface AnalyticsWindows {
+  timeZone: string;
   year: number;
-  month: number;
-  day: number;
-  currentHour: number;
+  month: number; // 1-12
+  day: number; // 1-31
+  currentHour: number; // 0-23
   startOfToday: Date;
   startOfYesterday: Date;
   sevenDaysStart: Date;
@@ -45,39 +48,148 @@ export interface AnalyticsWindows {
   fifteenMinsAgo: Date;
 }
 
-/**
- * Compute calendar-aligned query boundaries using local date components so DST
- * transitions (23h / 25h days) never shift midnight boundaries.
- */
-export function buildAnalyticsWindows(
-  now: Date = new Date(),
-): AnalyticsWindows {
-  const year = now.getFullYear();
-  const month = now.getMonth();
-  const day = now.getDate();
+interface ZonedParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+}
+
+function getZonedParts(date: Date, timeZone: string): ZonedParts {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+
+  const parts = formatter.formatToParts(date);
+  const read = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((part) => part.type === type)?.value ?? 0);
 
   return {
-    year,
-    month,
-    day,
-    currentHour: now.getHours(),
-    startOfToday: new Date(year, month, day, 0, 0, 0, 0),
-    startOfYesterday: new Date(year, month, day - 1, 0, 0, 0, 0),
-    sevenDaysStart: new Date(year, month, day - 6, 0, 0, 0, 0),
-    thirtyDaysStart: new Date(year, month, day - 29, 0, 0, 0, 0),
-    fifteenMinsAgo: new Date(now.getTime() - 15 * 60 * 1000),
+    year: read("year"),
+    month: read("month"),
+    day: read("day"),
+    hour: read("hour") % 24,
+    minute: read("minute"),
   };
 }
 
 /**
- * Format a Date as YYYY-MM-DD in local calendar time to match PostgreSQL
- * `to_char(created_at, 'YYYY-MM-DD')` without UTC day-boundary drift.
+ * Resolve a wall-clock date/hour in `timeZone` to its exact UTC Date instant.
+ * Two adjustment passes ensure accuracy across any IANA timezone or DST boundary.
  */
-export function formatLocalDateKey(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+export function zonedWallTimeToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  timeZone: string = ANALYTICS_TIME_ZONE,
+): Date {
+  const targetMs = Date.UTC(year, month - 1, day, hour, 0, 0, 0);
+  let utcMs = targetMs;
+
+  for (let pass = 0; pass < 2; pass++) {
+    const zoned = getZonedParts(new Date(utcMs), timeZone);
+    const zonedAsUtcMs = Date.UTC(
+      zoned.year,
+      zoned.month - 1,
+      zoned.day,
+      zoned.hour,
+      zoned.minute,
+      0,
+      0,
+    );
+    const diffMs = targetMs - zonedAsUtcMs;
+    if (diffMs === 0) break;
+    utcMs += diffMs;
+  }
+
+  return new Date(utcMs);
+}
+
+/**
+ * Step `offsetDays` calendar days from (year, month, day) and return normalized
+ * calendar components without millisecond-drift issues.
+ */
+function shiftCalendarDate(
+  year: number,
+  month: number,
+  day: number,
+  offsetDays: number,
+) {
+  const shifted = new Date(Date.UTC(year, month - 1, day + offsetDays));
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+  };
+}
+
+export function formatCalendarDateKey(
+  year: number,
+  month: number,
+  day: number,
+): string {
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+export function formatDateKeyInTimeZone(
+  date: Date,
+  timeZone: string = ANALYTICS_TIME_ZONE,
+): string {
+  const { year, month, day } = getZonedParts(date, timeZone);
+  return formatCalendarDateKey(year, month, day);
+}
+
+/**
+ * Compute calendar-aligned UTC instants for query boundaries in `timeZone`
+ * (defaults to Asia/Kolkata), independent of the Node or DB process timezone.
+ */
+export function buildAnalyticsWindows(
+  now: Date = new Date(),
+  timeZone: string = ANALYTICS_TIME_ZONE,
+): AnalyticsWindows {
+  const { year, month, day, hour } = getZonedParts(now, timeZone);
+  const yesterday = shiftCalendarDate(year, month, day, -1);
+  const sevenDaysAgo = shiftCalendarDate(year, month, day, -6);
+  const thirtyDaysAgo = shiftCalendarDate(year, month, day, -29);
+
+  return {
+    timeZone,
+    year,
+    month,
+    day,
+    currentHour: hour,
+    startOfToday: zonedWallTimeToUtc(year, month, day, 0, timeZone),
+    startOfYesterday: zonedWallTimeToUtc(
+      yesterday.year,
+      yesterday.month,
+      yesterday.day,
+      0,
+      timeZone,
+    ),
+    sevenDaysStart: zonedWallTimeToUtc(
+      sevenDaysAgo.year,
+      sevenDaysAgo.month,
+      sevenDaysAgo.day,
+      0,
+      timeZone,
+    ),
+    thirtyDaysStart: zonedWallTimeToUtc(
+      thirtyDaysAgo.year,
+      thirtyDaysAgo.month,
+      thirtyDaysAgo.day,
+      0,
+      timeZone,
+    ),
+    fifteenMinsAgo: new Date(now.getTime() - 15 * 60 * 1000),
+  };
 }
 
 export function computeVisitsChangePct(
@@ -109,14 +221,12 @@ export function buildHourlyTrends(
       label: `${h.toString().padStart(2, "0")}:00`,
       visits: data.visits,
       uniqueUsers: data.uniqueUsers,
-      timestamp: new Date(
+      timestamp: zonedWallTimeToUtc(
         windows.year,
         windows.month,
         windows.day,
         h,
-        0,
-        0,
-        0,
+        windows.timeZone,
       ).toISOString(),
     });
   }
@@ -137,28 +247,40 @@ export function buildDailyTrends(
     });
   }
 
-  const trends: TrendDataPoint[] = [];
-  const labelOptions: Intl.DateTimeFormatOptions = includeWeekday
-    ? { weekday: "short", month: "short", day: "numeric" }
-    : { month: "short", day: "numeric" };
+  const labelFormatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: windows.timeZone,
+    ...(includeWeekday
+      ? { weekday: "short", month: "short", day: "numeric" }
+      : { month: "short", day: "numeric" }),
+  });
 
+  const trends: TrendDataPoint[] = [];
   for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(
+    const target = shiftCalendarDate(
       windows.year,
       windows.month,
-      windows.day - i,
-      0,
-      0,
-      0,
-      0,
+      windows.day,
+      -i,
     );
-    const dateStr = formatLocalDateKey(d);
+    const utcMidnight = zonedWallTimeToUtc(
+      target.year,
+      target.month,
+      target.day,
+      0,
+      windows.timeZone,
+    );
+    const dateStr = formatCalendarDateKey(
+      target.year,
+      target.month,
+      target.day,
+    );
     const data = dailyMap.get(dateStr) || { visits: 0, uniqueUsers: 0 };
+
     trends.push({
-      label: d.toLocaleDateString("en-US", labelOptions),
+      label: labelFormatter.format(utcMidnight),
       visits: data.visits,
       uniqueUsers: data.uniqueUsers,
-      timestamp: d.toISOString(),
+      timestamp: utcMidnight.toISOString(),
     });
   }
 
