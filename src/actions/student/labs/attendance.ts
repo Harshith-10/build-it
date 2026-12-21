@@ -1,9 +1,10 @@
 "use server";
 
 import { and, eq } from "drizzle-orm";
+import { headers } from "next/headers";
 import { db } from "@/db";
-import { exercises, exerciseAttendance } from "@/db/schema/labs";
-import { requireUser } from "@/lib/auth-access";
+import { exerciseAttendance } from "@/db/schema/labs";
+import { auth } from "@/lib/auth";
 
 /**
  * Called by the student IDE shell every 30 seconds.
@@ -11,9 +12,15 @@ import { requireUser } from "@/lib/auth-access";
  */
 export async function checkAttendanceStatus(
   exerciseId: string
-): Promise<{ locked: boolean }> {
+): Promise<{ locked: boolean; unauthenticated?: boolean }> {
   try {
-    const session = await requireUser();
+    const session = await auth.api.getSession({
+      headers: await headers(),
+    });
+
+    if (!session?.user) {
+      return { locked: false, unauthenticated: true };
+    }
 
     const record = await db.query.exerciseAttendance.findFirst({
       where: and(

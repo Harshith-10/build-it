@@ -21,6 +21,10 @@ import {
 } from "@/actions/admin/exams";
 import { toast } from "sonner";
 import { AdminEntityTable } from "@/components/admin/admin-entity-table";
+import {
+  ConfirmResetSessionDialog,
+  type ResetSessionTarget,
+} from "@/components/confirm-reset-session-dialog";
 import { Button } from "@/components/ui/button";
 import type {
   EntityTableConfig,
@@ -152,6 +156,21 @@ export function SubmissionsTableContent({ examId }: SubmissionsTableProps) {
   };
 
   const [isExporting, setIsExporting] = useState(false);
+  const [resetTarget, setResetTarget] = useState<ResetSessionTarget | null>(
+    null,
+  );
+
+  const handleResetSession = (submission: Submission) => {
+    if (!submission.userId) return;
+    const label =
+      submission.user?.username?.toUpperCase() ||
+      submission.user?.name ||
+      "Student";
+    setResetTarget({
+      userId: submission.userId,
+      label,
+    });
+  };
 
   const handleExport = async () => {
     setIsExporting(true);
@@ -285,7 +304,13 @@ export function SubmissionsTableContent({ examId }: SubmissionsTableProps) {
         <AdminEntityTable
           config={submissionsConfig}
           createColumns={(onDelete, page, pageSize) =>
-            createColumns(onDelete, page, pageSize, canDelete)
+            createColumns(
+              onDelete,
+              page,
+              pageSize,
+              canDelete,
+              handleResetSession,
+            )
           }
           actions={exportButton}
           emptyState={
@@ -297,6 +322,18 @@ export function SubmissionsTableContent({ examId }: SubmissionsTableProps) {
               </p>
             </div>
           }
+        />
+
+        <ConfirmResetSessionDialog
+          target={resetTarget}
+          onOpenChange={(open) => {
+            if (!open) setResetTarget(null);
+          }}
+          onSuccess={() => {
+            window.dispatchEvent(
+              new CustomEvent("entity-table-refresh", { detail: "Submission" }),
+            );
+          }}
         />
       </div>
     </div>

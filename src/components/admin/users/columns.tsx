@@ -1,7 +1,7 @@
 "use client";
 
 import type { ColumnDef } from "@tanstack/react-table";
-import { Copy, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Copy, LogOut, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,6 +43,7 @@ export type User = {
     exams: { create: boolean; read: boolean; update: boolean; delete: boolean };
     labs: { create: boolean; read: boolean; update: boolean; delete: boolean };
   } | null;
+  hasActiveSession?: boolean;
   createdAt: Date | string;
 };
 
@@ -63,6 +64,7 @@ export const createColumns = (
   onEdit: ((user: User) => void) | undefined,
   pageIndex: number,
   pageSize: number,
+  onResetSession?: (user: User) => void,
 ): ColumnDef<User>[] => [
   {
     id: "serialNumber",
@@ -121,6 +123,26 @@ export const createColumns = (
     enableSorting: false,
   },
   {
+    accessorKey: "hasActiveSession",
+    header: ({ column }) => (
+      <DataTableColumnHeader column={column} title="Session" />
+    ),
+    cell: ({ row }) => {
+      const active = Boolean(row.original.hasActiveSession);
+      return active ? (
+        <Badge
+          variant="outline"
+          className="bg-green-500/10 text-green-700 dark:text-green-400 border-green-300 dark:border-green-800"
+        >
+          Active
+        </Badge>
+      ) : (
+        <span className="text-xs text-muted-foreground">Offline</span>
+      );
+    },
+    enableSorting: true,
+  },
+  {
     accessorKey: "createdAt",
     header: ({ column }) => (
       <DataTableColumnHeader column={column} title="Created" />
@@ -169,6 +191,12 @@ export const createColumns = (
               <DropdownMenuItem onClick={() => onEdit(user)}>
                 <Pencil className="w-4 h-4 mr-2" />
                 Edit
+              </DropdownMenuItem>
+            )}
+            {onResetSession && (
+              <DropdownMenuItem onClick={() => onResetSession(user)}>
+                <LogOut className="w-4 h-4 mr-2" />
+                Reset Session
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />

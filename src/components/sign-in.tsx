@@ -4,7 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { IDLE_ACTIVITY_STORAGE_KEY } from "@/components/idle-session-guard";
 import { signIn } from "@/lib/auth-client";
 
 const signInSchema = z.object({
@@ -31,7 +32,15 @@ type SignInValues = z.infer<typeof signInSchema>;
 export default function SignIn() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
+  const [idleNotice, setIdleNotice] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("reason") === "idle") {
+      setIdleNotice(true);
+    }
+  }, []);
 
   const {
     register,
@@ -55,11 +64,16 @@ export default function SignIn() {
         setError(null);
       },
       onSuccess: () => {
+        try {
+          localStorage.setItem(IDLE_ACTIVITY_STORAGE_KEY, String(Date.now()));
+        } catch {
+          // Ignore storage access errors
+        }
         toast.success("Login successful");
         router.push("/redirect");
         router.refresh();
       },
-      onError: (ctx: { error: { message: string } }) => {
+      onError: (ctx: { error: { message: string; status?: number } }) => {
         setError(ctx.error.message);
         toast.error(ctx.error.message);
       },
@@ -82,7 +96,14 @@ export default function SignIn() {
         },
         {
           ...callbacks,
-          onError: async (ctx: { error: { message: string } }) => {
+          onError: async (ctx: {
+            error: { message: string; status?: number };
+          }) => {
+            // Do not fall back if login was explicitly blocked (e.g., active session exists)
+            if (ctx.error.status === 403) {
+              callbacks.onError(ctx);
+              return;
+            }
             // Fallback: If domain email lookup fails, try direct username sign-in
             await signIn.username(
               {
@@ -108,6 +129,12 @@ export default function SignIn() {
         </CardDescription>
       </CardHeader>
       <CardContent>
+        {idleNotice && !error && (
+          <div className="mb-4 rounded-md bg-amber-500/15 p-3 text-sm text-amber-600 dark:text-amber-400 font-medium">
+            You were logged out due to 20 minutes of inactivity. Please sign in
+            again.
+          </div>
+        )}
         {error && (
           <div className="mb-4 rounded-md bg-red-500/15 p-3 text-sm text-red-500 font-medium">
             {error}

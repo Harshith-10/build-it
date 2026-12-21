@@ -25,6 +25,7 @@ import {
   requireUser,
 } from "@/lib/auth-access";
 import { normalizeBranch } from "@/lib/branch-utils";
+import { getActiveSessionUserIds } from "@/lib/session-utils";
 
 type UpsertExamAssignmentInput = {
   groupId: string;
@@ -896,6 +897,7 @@ export async function getExamSubmissions({
     db
       .select({
         id: examAssignments.id,
+        userId: examAssignments.userId,
         status: examAssignments.status,
         score: examAssignments.score,
         malpracticeCount: examAssignments.malpracticeCount,
@@ -919,8 +921,15 @@ export async function getExamSubmissions({
       .where(whereClause),
   ]);
 
+  const activeSessionIds = await getActiveSessionUserIds(
+    data.map((row) => row.userId),
+  );
+
   return {
-    submissions: data,
+    submissions: data.map((row) => ({
+      ...row,
+      hasActiveSession: activeSessionIds.has(row.userId),
+    })),
     total: Number(totalCount[0]?.count || 0),
     page,
     limit,
@@ -2470,6 +2479,7 @@ export async function getExamAttendance(
       email: string;
       username: string | null;
       present: boolean;
+      hasActiveSession: boolean;
     }[];
   };
   error?: string;
@@ -2547,20 +2557,26 @@ export async function getExamAttendance(
 
     const studentIds = Array.from(studentMap.keys());
     let presentSet = new Set<string>();
+    let activeSessionIds = new Set<string>();
 
     if (studentIds.length > 0) {
-      const records = await db.query.examAttendance.findMany({
-        where: and(
-          eq(examAttendance.examId, examId),
-          inArray(examAttendance.userId, studentIds),
-        ),
-      });
+      const [records, activeIds] = await Promise.all([
+        db.query.examAttendance.findMany({
+          where: and(
+            eq(examAttendance.examId, examId),
+            inArray(examAttendance.userId, studentIds),
+          ),
+        }),
+        getActiveSessionUserIds(studentIds),
+      ]);
       presentSet = new Set(records.filter((r) => r.present).map((r) => r.userId));
+      activeSessionIds = activeIds;
     }
 
     const students = studentIds.map((id) => ({
       ...studentMap.get(id)!,
       present: presentSet.has(id),
+      hasActiveSession: activeSessionIds.has(id),
     }));
 
     return {

@@ -14,6 +14,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { clearIdleActivityStorage } from "@/components/idle-session-guard";
 import { signOut, useSession } from "@/lib/auth-client";
 import { clearExamStorage } from "@/stores/exam-store";
 
@@ -33,6 +34,7 @@ export function UserDropdown() {
   const handleSignOut = async () => {
     setIsSigningOut(true);
     clearExamStorage();
+    clearIdleActivityStorage();
     try {
       await signOut({
         fetchOptions: {

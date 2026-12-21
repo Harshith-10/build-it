@@ -165,14 +165,14 @@ export async function getExamTimingSnapshot(assignmentId: string) {
 
 export async function checkExamAttendanceStatus(
   assignmentId: string,
-): Promise<{ locked: boolean; examId?: string }> {
+): Promise<{ locked: boolean; examId?: string; unauthenticated?: boolean }> {
   try {
     const session = await auth.api.getSession({
       headers: await headers(),
     });
 
     if (!session?.user) {
-      return { locked: false };
+      return { locked: false, unauthenticated: true };
     }
 
     const assignment = await db.query.examAssignments.findFirst({

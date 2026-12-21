@@ -5,6 +5,7 @@ import {
 } from "@/components/animate-ui/components/radix/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
 import { DashboardHeader } from "@/components/layouts/dashboard-header";
+import { IdleSessionGuard } from "@/components/idle-session-guard";
 import { requireFacultyOrAdmin } from "@/lib/auth-access";
 
 export default async function FacultyLayout({
@@ -25,6 +26,7 @@ export default async function FacultyLayout({
 
   return (
     <SidebarProvider defaultOpen={defaultOpen} className="h-svh">
+      <IdleSessionGuard />
       <AppSidebar role={role} />
       <SidebarInset className="h-svh overflow-hidden flex flex-col">
         <DashboardHeader />
