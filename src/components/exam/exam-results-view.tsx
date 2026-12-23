@@ -1,6 +1,7 @@
 import { inArray } from "drizzle-orm";
 import { CheckCircle2, Clock3, ListChecks, Trophy } from "lucide-react";
 import { ReturnToDashboardButton } from "@/app/(exam)/exams/[examId]/results/return-to-dashboard-button";
+import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
@@ -12,6 +13,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { db } from "@/db";
 import { type GradingConfigMap, questions } from "@/db/schema";
+import type { AssignedExamPart } from "@/lib/coding-parts";
 
 interface ExamResultsViewProps {
   exam: {
@@ -25,6 +27,7 @@ interface ExamResultsViewProps {
   assignment: {
     score: number | null;
     assignedQuestionIds: unknown;
+    assignedParts?: unknown;
     startedAt: Date | null;
     completedAt: Date | null;
     submissions: Array<{ questionId: string }>;
@@ -95,9 +98,26 @@ export async function ExamResultsView({
     if (thresholds.length > 0) {
       totalPossibleScore = Math.max(...thresholds.map((r) => r.marks));
     }
+  } else if (gradingStrategy === "multi_part") {
+    const config = gradingConfig as GradingConfigMap["multi_part"];
+    const assignedPartsList = Array.isArray(assignment.assignedParts)
+      ? (assignment.assignedParts as AssignedExamPart[])
+      : null;
+    totalPossibleScore =
+      config?.totalMarks ??
+      (assignedPartsList
+        ? assignedPartsList.reduce((sum, p) => sum + (p.totalMarks || 0), 0)
+        : 0);
   } else {
     totalPossibleScore = 50;
   }
+
+  const assignedPartsList = Array.isArray(assignment.assignedParts)
+    ? (assignment.assignedParts as AssignedExamPart[])
+    : null;
+  const attemptedQuestionIdSet = new Set(
+    assignment.submissions.map((s) => s.questionId),
+  );
 
   const scorePercent =
     totalPossibleScore > 0
@@ -222,6 +242,37 @@ export async function ExamResultsView({
               </CardContent>
             </Card>
           </div>
+
+          {assignedPartsList && assignedPartsList.length > 0 && (
+            <div className="space-y-2 rounded-lg border p-4">
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                Parts Summary
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {assignedPartsList.map((part) => {
+                  const attemptedInPart = part.questions.filter((q) =>
+                    attemptedQuestionIdSet.has(q.questionId),
+                  ).length;
+                  return (
+                    <div
+                      key={part.partId}
+                      className="flex items-center justify-between rounded-md border bg-muted/20 px-3 py-2 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium truncate">{part.title}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {attemptedInPart} / {part.questions.length} attempted
+                        </p>
+                      </div>
+                      <Badge variant="secondary" className="shrink-0">
+                        {part.totalMarks} Marks
+                      </Badge>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center justify-center gap-2 rounded-md bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
             <Trophy className="h-4 w-4" />

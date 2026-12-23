@@ -37,6 +37,7 @@ export interface StudentAssessmentItem {
   durationMinutes: number;
   totalMarks: number;
   questionCount?: number | null;
+  partsCount?: number | null;
   requiresPin: boolean;
   startTime: Date;
   endTime: Date;
@@ -419,7 +420,12 @@ export function StudentAssessmentsManager({
                       {assessment.questionCount ? (
                         <div className="flex items-center gap-2">
                           <LayoutList className="h-4 w-4" />
-                          <span>{assessment.questionCount} Questions</span>
+                          <span>
+                            {assessment.partsCount
+                              ? `${assessment.partsCount} ${assessment.partsCount === 1 ? "Part" : "Parts"} • `
+                              : ""}
+                            {assessment.questionCount} Questions
+                          </span>
                         </div>
                       ) : null}
                     </div>
@@ -605,7 +611,12 @@ export function StudentAssessmentsManager({
                       {assessment.questionCount ? (
                         <div className="flex items-center gap-2">
                           <LayoutList className="h-4 w-4" />
-                          <span>{assessment.questionCount} Questions</span>
+                          <span>
+                            {assessment.partsCount
+                              ? `${assessment.partsCount} ${assessment.partsCount === 1 ? "Part" : "Parts"} • `
+                              : ""}
+                            {assessment.questionCount} Questions
+                          </span>
                         </div>
                       ) : null}
                     </div>

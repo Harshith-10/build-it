@@ -77,6 +77,11 @@ function getTotalMarks(
     );
   }
 
+  if (gradingStrategy === "multi_part") {
+    const cfg = gradingConfig as GradingConfigMap["multi_part"];
+    return cfg?.totalMarks ?? null;
+  }
+
   return null;
 }
 
@@ -223,6 +228,9 @@ export default async function AnalyticsPage() {
           (cfg?.easyMarks ?? 20) +
           (cfg?.mediumMarks ?? 30) +
           (cfg?.hardMarks ?? 10);
+      } else if (exam.gradingStrategy === "multi_part") {
+        const cfg = exam.gradingConfig as GradingConfigMap["multi_part"];
+        totalMarks = cfg?.totalMarks ?? null;
       }
 
       return {

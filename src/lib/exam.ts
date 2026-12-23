@@ -1,3 +1,8 @@
+import {
+  computePartQuestionCount,
+  getMultiPartStrategyParts,
+} from "./coding-parts";
+
 export interface ExamQuestionCountSource {
   strategyType: string;
   strategyConfig: unknown;
@@ -88,6 +93,15 @@ export function getExamQuestionCount(exam: ExamQuestionCountSource): number {
 
   if (exam.strategyType === "fixed_set") {
     return Array.isArray(config.questionIds) ? config.questionIds.length : 0;
+  }
+
+  if (exam.strategyType === "multi_part") {
+    const parts = getMultiPartStrategyParts(
+      exam.strategyType,
+      exam.strategyConfig,
+    );
+    if (!parts) return 0;
+    return parts.reduce((sum, part) => sum + computePartQuestionCount(part), 0);
   }
 
   return 0;

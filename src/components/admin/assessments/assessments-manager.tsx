@@ -103,7 +103,17 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  type CodingAssessmentPart,
+  computeExamTotalMarksFromParts,
+  getMultiPartStrategyParts,
+  validateCodingAssessmentParts,
+} from "@/lib/coding-parts";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
+import {
+  CodingPartsBuilder,
+  createDefaultCodingPart,
+} from "./coding-parts-builder";
 
 type AssessmentCategory = "lab_assessment" | "coding_assessment";
 
@@ -422,7 +432,13 @@ export function AssessmentsManager({
         }
       }
 
-      const strategyType = "Random N";
+      const parts = getMultiPartStrategyParts(
+        item.strategyType,
+        item.strategyConfig,
+      );
+      const strategyType = parts
+        ? `${parts.length} ${parts.length === 1 ? "Part" : "Parts"}`
+        : "Random N";
 
       return {
         id: item.id,
@@ -1415,6 +1431,18 @@ function AssessmentFormDialog({
   const [groupAssignments, setGroupAssignments] = useState<
     { groupId: string; facultyIds: string[] }[]
   >([]);
+  const [codingParts, setCodingParts] = useState<CodingAssessmentPart[]>(() => [
+    createDefaultCodingPart(1),
+  ]);
+
+  const partsLocked = Boolean(
+    initial && !isLab && ((initial as any).isOngoing || (initial as any).hasAttempts),
+  );
+  const partsLockReason = (initial as any)?.isOngoing
+    ? "Parts cannot be modified while the coding assessment is ongoing."
+    : (initial as any)?.hasAttempts
+      ? "Parts cannot be modified after students have already started this assessment."
+      : null;
 
   const selectedLabObj = availableLabs.find((l) => l.id === selectedLabId);
   const selectedCodingFolderObj = availableCodingFolders?.find(
@@ -1471,6 +1499,34 @@ function AssessmentFormDialog({
       );
       setStartTimeInput(toDatetimeLocalString(initial.startTime));
       setEndTimeInput(toDatetimeLocalString(initial.endTime));
+
+      if (!isLab) {
+        const existingParts = getMultiPartStrategyParts(
+          initial.strategyType,
+          initial.strategyConfig,
+        );
+        if (existingParts && existingParts.length > 0) {
+          setCodingParts(existingParts);
+        } else {
+          // Legacy single-part coding assessment fallback
+          const legacyCols =
+            (initial as any).collections?.map((c: any) => c.collectionId) ||
+            [];
+          const legacyCount = Number((initial as any).strategyConfig?.count) || 3;
+          const legacyMarks =
+            Number((initial as any).gradingConfig?.totalMarks) || 100;
+          setCodingParts([
+            {
+              id: "part-1",
+              title: "Part 1",
+              collectionIds: legacyCols,
+              strategyType: "random_n",
+              count: legacyCount,
+              totalMarks: legacyMarks,
+            },
+          ]);
+        }
+      }
 
       const savedExIds = (initial as any).strategyConfig?.exerciseIds;
       if (Array.isArray(savedExIds)) {
@@ -1548,6 +1604,7 @@ function AssessmentFormDialog({
         setSelectedLabId(targetFolderId);
         setSelectedExerciseIds([]);
         setGroupAssignments([]);
+        setCodingParts([createDefaultCodingPart(1)]);
       }
     }
   }, [
@@ -1667,6 +1724,51 @@ function AssessmentFormDialog({
       toast.error(
         "Please assign at least one section/group to this assessment",
       );
+      return;
+    }
+
+    if (!isLab) {
+      const validation = validateCodingAssessmentParts(codingParts);
+      if (!validation.valid) {
+        toast.error(validation.error);
+        return;
+      }
+
+      try {
+        setSubmitting(true);
+        const payload: UpsertAssessmentInput = {
+          id: initial?.id,
+          title: title.trim(),
+          description: description.trim() || null,
+          assessmentType: category,
+          labId: selectedLabId || null,
+          durationMinutes: Number(durationMinutes) || 60,
+          totalMarks: computeExamTotalMarksFromParts(validation.normalizedParts),
+          startTime: startTimeInput ? new Date(startTimeInput) : null,
+          endTime: endTimeInput ? new Date(endTimeInput) : null,
+          requiresPin: false,
+          strategyType: "multi_part",
+          gradingStrategy: "multi_part",
+          parts: validation.normalizedParts,
+          groupAssignments,
+        };
+
+        const res = await upsertAssessment(payload);
+        if (res.success) {
+          toast.success(
+            initial
+              ? "Coding Assessment updated successfully"
+              : "Coding Assessment created successfully",
+          );
+          onSaved();
+        } else {
+          toast.error(res.error || "Failed to save assessment");
+        }
+      } catch (err: any) {
+        toast.error(err.message || "Failed to save assessment");
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
@@ -1883,8 +1985,17 @@ function AssessmentFormDialog({
               </div>
             )}
 
-            {/* Problem Collections Dropdown & Question Count */}
-            <div className="space-y-3 border-t pt-3">
+            {/* Multi-Part Builder (Coding Assessments) vs Single-Collection Picker (Lab Assessments) */}
+            {!isLab ? (
+              <CodingPartsBuilder
+                parts={codingParts}
+                onChange={setCodingParts}
+                availableCollections={availableCollections}
+                locked={partsLocked}
+                lockReason={partsLockReason}
+              />
+            ) : (
+              <div className="space-y-3 border-t pt-3">
               <div className="space-y-1.5" ref={collectionsContainerRef}>
                 <div className="flex items-center justify-between">
                   <Label className="text-xs sm:text-sm font-medium">
@@ -2056,12 +2167,15 @@ function AssessmentFormDialog({
                 />
               </div>
             </div>
+            )}
 
             {/* Duration & Total Marks */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 border-t pt-3">
+            <div
+              className={`grid grid-cols-1 ${isLab ? "sm:grid-cols-2" : ""} gap-3 sm:gap-4 border-t pt-3`}
+            >
               <div className="space-y-1.5">
                 <Label htmlFor="duration" className="text-xs sm:text-sm">
-                  Duration (Minutes)
+                  Duration (Minutes) *
                 </Label>
                 <Input
                   id="duration"
@@ -2074,20 +2188,22 @@ function AssessmentFormDialog({
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="total-marks" className="text-xs sm:text-sm">
-                  Total Marks
-                </Label>
-                <Input
-                  id="total-marks"
-                  type="number"
-                  min={1}
-                  max={1000}
-                  value={totalMarks}
-                  onChange={(e) => setTotalMarks(Number(e.target.value))}
-                  className="text-xs sm:text-sm"
-                />
-              </div>
+              {isLab && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="total-marks" className="text-xs sm:text-sm">
+                    Total Marks
+                  </Label>
+                  <Input
+                    id="total-marks"
+                    type="number"
+                    min={1}
+                    max={1000}
+                    value={totalMarks}
+                    onChange={(e) => setTotalMarks(Number(e.target.value))}
+                    className="text-xs sm:text-sm"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Assessment Schedule Window */}

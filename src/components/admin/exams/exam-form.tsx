@@ -101,9 +101,19 @@ type ExamFormInitialData = {
   startTime?: string | Date | null;
   endTime?: string | Date | null;
   durationMinutes?: number | null;
-  strategyType?: "random_n" | "difficulty_mix" | "fixed_set" | "lab_external";
+  strategyType?:
+    | "random_n"
+    | "difficulty_mix"
+    | "fixed_set"
+    | "lab_external"
+    | "multi_part";
   strategyConfig?: unknown;
-  gradingStrategy?: "linear" | "difficulty_based" | "count_based" | "lab_external";
+  gradingStrategy?:
+    | "linear"
+    | "difficulty_based"
+    | "count_based"
+    | "lab_external"
+    | "multi_part";
   gradingConfig?: unknown;
   assignments?: Array<{
     groupId: string;
@@ -166,8 +176,14 @@ export function ExamForm({
               ? initialData.strategyConfig
               : { count: 10, collectionIds: [], questionIds: [] },
           gradingStrategy:
-            initialData.gradingStrategy ||
-            ("linear" as "linear" | "difficulty_based" | "count_based" | "lab_external"),
+            initialData.gradingStrategy &&
+            initialData.gradingStrategy !== "multi_part"
+              ? initialData.gradingStrategy
+              : ("linear" as
+                  | "linear"
+                  | "difficulty_based"
+                  | "count_based"
+                  | "lab_external"),
           gradingConfig:
             typeof initialData.gradingConfig === "object" &&
             initialData.gradingConfig !== null
