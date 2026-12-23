@@ -235,6 +235,7 @@ export function McqSessionShell({
 
       if (res.success && res.redirectPath) {
         if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("mcq-submitting"));
           try {
             window.sessionStorage.removeItem(timerStorageKey);
             window.sessionStorage.removeItem(indexStorageKey);
@@ -273,6 +274,8 @@ export function McqSessionShell({
       : null;
   const isCurrentExpired =
     perQuestionTotalSec !== null && currentQuestionSeconds === 0;
+  const isInteractionLocked =
+    isCurrentExpired || hardDeadlineReached || isFinishing;
 
   useEffect(() => {
     if (perQuestionTotalSec === null || typeof window === "undefined") return;
@@ -376,6 +379,11 @@ export function McqSessionShell({
     (q) => (answers[q.questionId]?.length ?? 0) > 0,
   ).length;
   const markedCount = questions.filter((q) => markedMap[q.questionId]).length;
+  const activeMarkedCount = questions.filter((q) => {
+    if (!markedMap[q.questionId]) return false;
+    if (perQuestionTotalSec === null) return true;
+    return (questionSecondsMap[q.questionId] ?? perQuestionTotalSec) > 0;
+  }).length;
 
   const persistAnswer = async (
     questionId: string,
@@ -396,7 +404,7 @@ export function McqSessionShell({
   };
 
   const handleSelectOption = (canonicalKey: McqOptionKey | null) => {
-    if (isCurrentExpired) return;
+    if (isInteractionLocked) return;
     const qId = currentQuestion.questionId;
     const prevSelected = answers[qId] ?? [];
     let nextSelected: McqOptionKey[];
@@ -416,6 +424,7 @@ export function McqSessionShell({
   };
 
   const handleToggleMark = () => {
+    if (isInteractionLocked) return;
     const qId = currentQuestion.questionId;
     const nextMarked = !isMarked;
     setMarkedMap((prev) => ({ ...prev, [qId]: nextMarked }));
@@ -540,6 +549,7 @@ export function McqSessionShell({
                   isMarked &&
                     "bg-amber-500 hover:bg-amber-600 text-black border-transparent",
                 )}
+                disabled={isInteractionLocked}
                 onClick={handleToggleMark}
               >
                 <Bookmark className="h-3.5 w-3.5" />
@@ -560,11 +570,11 @@ export function McqSessionShell({
                   <button
                     key={opt.canonicalKey}
                     type="button"
-                    disabled={isCurrentExpired}
+                    disabled={isInteractionLocked}
                     onClick={() => handleSelectOption(opt.canonicalKey)}
                     className={cn(
                       "w-full text-left rounded-xl border p-3.5 sm:p-4 flex items-start gap-3.5 transition-all",
-                      isCurrentExpired
+                      isInteractionLocked
                         ? "opacity-60 cursor-not-allowed"
                         : "cursor-pointer",
                       isSelected
@@ -611,7 +621,7 @@ export function McqSessionShell({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={selectedOptions.length === 0 || isCurrentExpired}
+                disabled={selectedOptions.length === 0 || isInteractionLocked}
                 onClick={() => handleSelectOption(null)}
               >
                 Clear Response
@@ -635,6 +645,7 @@ export function McqSessionShell({
                 <Button
                   type="button"
                   size="sm"
+                  disabled={isFinishing}
                   onClick={() => setShowSubmitDialog(true)}
                 >
                   Review &amp; Submit
@@ -722,6 +733,13 @@ export function McqSessionShell({
               questions ({questions.length - answeredCount} unanswered). Once
               submitted, you cannot change your answers.
             </AlertDialogDescription>
+            {activeMarkedCount > 0 && (
+              <div className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300">
+                {activeMarkedCount === 1
+                  ? "1 question is marked for review later and still has time remaining."
+                  : `${activeMarkedCount} questions are marked for review later and still have time remaining.`}
+              </div>
+            )}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Continue Exam</AlertDialogCancel>

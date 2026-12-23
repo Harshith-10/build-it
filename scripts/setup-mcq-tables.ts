@@ -50,6 +50,7 @@ async function main() {
     CREATE TABLE IF NOT EXISTS "mcq_questions" (
       "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
       "exam_id" uuid NOT NULL,
+      "group_id" uuid,
       "question_order" integer NOT NULL,
       "question_text" text NOT NULL,
       "option_a" text NOT NULL,
@@ -70,6 +71,7 @@ async function main() {
       "group_id" uuid NOT NULL,
       "start_time" timestamp,
       "end_time" timestamp,
+      "attendance_posted" boolean DEFAULT false NOT NULL,
       "assigned_at" timestamp DEFAULT now() NOT NULL,
       CONSTRAINT "mcq_exam_groups_exam_id_group_id_unique" UNIQUE("exam_id","group_id")
     );
@@ -138,10 +140,28 @@ async function main() {
     );
   `);
 
+  await db.execute(sql`
+    ALTER TABLE "mcq_exams"
+      ADD COLUMN IF NOT EXISTS "time_per_question_minutes" double precision;
+  `);
+
+  await db.execute(sql`
+    ALTER TABLE "mcq_exam_groups"
+      ADD COLUMN IF NOT EXISTS "attendance_posted" boolean DEFAULT false NOT NULL;
+  `);
+
+  await db.execute(sql`
+    ALTER TABLE "mcq_questions"
+      ADD COLUMN IF NOT EXISTS "group_id" uuid,
+      ADD COLUMN IF NOT EXISTS "question_type" text DEFAULT 'single' NOT NULL,
+      ADD COLUMN IF NOT EXISTS "correct_options" jsonb DEFAULT '[]'::jsonb NOT NULL;
+  `);
+
   const constraints = [
     sql`ALTER TABLE "mcq_exams" ADD CONSTRAINT "mcq_exams_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE set null ON UPDATE no action`,
     sql`ALTER TABLE "mcq_exams" ADD CONSTRAINT "mcq_exams_created_by_user_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action`,
     sql`ALTER TABLE "mcq_questions" ADD CONSTRAINT "mcq_questions_exam_id_mcq_exams_id_fk" FOREIGN KEY ("exam_id") REFERENCES "public"."mcq_exams"("id") ON DELETE cascade ON UPDATE no action`,
+    sql`ALTER TABLE "mcq_questions" ADD CONSTRAINT "mcq_questions_group_id_user_group_id_fk" FOREIGN KEY ("group_id") REFERENCES "public"."user_group"("id") ON DELETE cascade ON UPDATE no action`,
     sql`ALTER TABLE "mcq_exam_groups" ADD CONSTRAINT "mcq_exam_groups_exam_id_mcq_exams_id_fk" FOREIGN KEY ("exam_id") REFERENCES "public"."mcq_exams"("id") ON DELETE cascade ON UPDATE no action`,
     sql`ALTER TABLE "mcq_exam_groups" ADD CONSTRAINT "mcq_exam_groups_group_id_user_group_id_fk" FOREIGN KEY ("group_id") REFERENCES "public"."user_group"("id") ON DELETE cascade ON UPDATE no action`,
     sql`ALTER TABLE "mcq_exam_group_faculty" ADD CONSTRAINT "mcq_exam_group_faculty_exam_id_mcq_exams_id_fk" FOREIGN KEY ("exam_id") REFERENCES "public"."mcq_exams"("id") ON DELETE cascade ON UPDATE no action`,
@@ -164,17 +184,6 @@ async function main() {
       END $$;
     `);
   }
-
-  await db.execute(sql`
-    ALTER TABLE "mcq_exams"
-      ADD COLUMN IF NOT EXISTS "time_per_question_minutes" double precision;
-  `);
-
-  await db.execute(sql`
-    ALTER TABLE "mcq_questions"
-      ADD COLUMN IF NOT EXISTS "question_type" text DEFAULT 'single' NOT NULL,
-      ADD COLUMN IF NOT EXISTS "correct_options" jsonb DEFAULT '[]'::jsonb NOT NULL;
-  `);
 
   await db.execute(sql`
     ALTER TABLE "mcq_attempt_answers"

@@ -47,7 +47,9 @@ export default async function McqSessionLayout({
     redirect(`/mcq/${examId}/onboarding`);
   }
 
-  if (attempt.exam.attendancePosted) {
+  const resolved = await resolveStudentMcqWindow(examId, session.user.id);
+
+  if (resolved?.attendancePosted) {
     const attendance = await db.query.mcqExamAttendance.findFirst({
       where: and(
         eq(mcqExamAttendance.examId, examId),
@@ -63,7 +65,6 @@ export default async function McqSessionLayout({
     redirect(`/mcq/${examId}/results`);
   }
 
-  const resolved = await resolveStudentMcqWindow(examId, session.user.id);
   const timing = buildMcqTimingSnapshot({
     startedAt: attempt.startedAt,
     durationMinutes: attempt.exam.durationMinutes,

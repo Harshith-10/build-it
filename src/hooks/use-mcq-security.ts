@@ -24,9 +24,11 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
     null,
   );
   const lastViolationTime = useRef(0);
+  const isSubmittingRef = useRef(false);
 
   const reportViolation = useCallback(
     async (type: McqViolationType, isSevere: boolean, details?: string) => {
+      if (isSubmittingRef.current) return;
       const now = Date.now();
       if (now - lastViolationTime.current < DEBOUNCE_MS) return;
       lastViolationTime.current = now;
@@ -55,7 +57,7 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
           details,
           isSevere,
         });
-        if (res.terminated && res.redirectPath) {
+        if (res.terminated && res.redirectPath && !isSubmittingRef.current) {
           toast.error("MALPRACTICE LIMIT EXCEEDED", {
             description: "Exam terminated. Score set to 0.",
             duration: 5000,
@@ -125,6 +127,12 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
       }
     };
 
+    const handleSubmitting = () => {
+      isSubmittingRef.current = true;
+      setViolationState("idle");
+      setViolationType(null);
+    };
+
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("blur", handleBlur);
     document.addEventListener("fullscreenchange", handleFullscreenChange);
@@ -133,6 +141,7 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
     document.addEventListener("paste", handleCopyPaste);
     document.addEventListener("cut", handleCopyPaste);
     document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("mcq-submitting", handleSubmitting);
 
     return () => {
       document.removeEventListener("visibilitychange", handleVisibility);
@@ -143,6 +152,7 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
       document.removeEventListener("paste", handleCopyPaste);
       document.removeEventListener("cut", handleCopyPaste);
       document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("mcq-submitting", handleSubmitting);
     };
   }, [reportViolation]);
 

@@ -68,6 +68,9 @@ export const mcqQuestions = pgTable("mcq_questions", {
   examId: uuid("exam_id")
     .notNull()
     .references(() => mcqExams.id, { onDelete: "cascade" }),
+  groupId: uuid("group_id").references(() => userGroups.id, {
+    onDelete: "cascade",
+  }),
   questionOrder: integer("question_order").notNull(),
   questionText: text("question_text").notNull(),
   optionA: text("option_a").notNull(),
@@ -98,6 +101,7 @@ export const mcqExamGroups = pgTable(
       .references(() => userGroups.id, { onDelete: "cascade" }),
     startTime: timestamp("start_time"),
     endTime: timestamp("end_time"),
+    attendancePosted: boolean("attendance_posted").default(false).notNull(),
     assignedAt: timestamp("assigned_at").defaultNow().notNull(),
   },
   (t) => [unique().on(t.examId, t.groupId)],
@@ -214,6 +218,10 @@ export const mcqQuestionsRelations = relations(mcqQuestions, ({ one }) => ({
   exam: one(mcqExams, {
     fields: [mcqQuestions.examId],
     references: [mcqExams.id],
+  }),
+  group: one(userGroups, {
+    fields: [mcqQuestions.groupId],
+    references: [userGroups.id],
   }),
 }));
 

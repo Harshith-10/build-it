@@ -32,8 +32,8 @@ export default async function McqOnboardingPage({
 
   const { exam, effectiveStart, effectiveEnd } = resolved;
 
-  // PR-71 Attendance Lockout Check
-  if (exam.attendancePosted) {
+  // PR-71 Attendance Lockout Check (per assigned section)
+  if (resolved.attendancePosted) {
     const attendance = await db.query.mcqExamAttendance.findFirst({
       where: and(
         eq(mcqExamAttendance.examId, examId),

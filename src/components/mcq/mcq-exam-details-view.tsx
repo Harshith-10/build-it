@@ -21,7 +21,6 @@ import {
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
 import { formatMcqShuffleMode } from "@/lib/mcq";
 import { McqScheduleSectionDialog } from "./mcq-schedule-section-dialog";
-import { McqUploadQuestionBankDialog } from "./mcq-upload-question-bank-dialog";
 
 function formatDate(value: Date | string | null | undefined) {
   if (!value) return "-";
@@ -74,6 +73,22 @@ export function McqExamDetailsView({
       group: { id: string; name: string };
       startTime: Date | string | null;
       endTime: Date | string | null;
+      attendancePosted?: boolean;
+      hasAttempts?: boolean;
+      hasCustomQuestionBank?: boolean;
+      poolSize?: number;
+      questions?: Array<{
+        id: string;
+        questionOrder: number;
+        questionText: string;
+        optionA: string;
+        optionB: string;
+        optionC: string;
+        optionD: string;
+        questionType?: string;
+        correctOption: string;
+        correctOptions?: string[];
+      }>;
       facultyList: Array<{ id: string; name: string | null; email: string }>;
     }>;
   };
@@ -84,6 +99,9 @@ export function McqExamDetailsView({
     groupName: g.group.name,
     startTime: g.startTime ?? exam.startTime,
     endTime: g.endTime ?? exam.endTime,
+    hasAttempts: g.hasAttempts ?? exam.hasAttempts,
+    hasCustomQuestionBank: g.hasCustomQuestionBank ?? false,
+    currentQuestions: g.questions ?? exam.questions,
   }));
 
   return (
@@ -111,20 +129,12 @@ export function McqExamDetailsView({
               </Button>
             </Link>
             {!exam.canManage && (
-              <>
-                <McqUploadQuestionBankDialog
-                  examId={exam.id}
-                  examTitle={exam.title}
-                  questionCount={exam.questionCount}
-                  hasAttempts={exam.hasAttempts}
-                  currentQuestions={exam.questions}
-                />
-                <McqScheduleSectionDialog
-                  examId={exam.id}
-                  examTitle={exam.title}
-                  sections={scheduleSections}
-                />
-              </>
+              <McqScheduleSectionDialog
+                examId={exam.id}
+                examTitle={exam.title}
+                questionCount={exam.questionCount}
+                sections={scheduleSections}
+              />
             )}
             {exam.canManage && (
               <Link href={`${basePath}/mcq/${exam.id}/edit`}>
@@ -210,11 +220,23 @@ export function McqExamDetailsView({
                 key={g.groupId}
                 className="rounded-lg border p-2.5 space-y-1 bg-muted/30"
               >
-                <div className="flex items-center justify-between font-medium">
+                <div className="flex items-center justify-between gap-2 font-medium">
                   <span>{g.group.name}</span>
-                  <Badge variant="outline" className="text-[11px]">
-                    {g.startTime || g.endTime ? "Custom Window" : "Default"}
-                  </Badge>
+                  <div className="flex items-center gap-1.5">
+                    {g.hasCustomQuestionBank && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        Custom QB ({g.poolSize ?? g.questions?.length ?? 0})
+                      </Badge>
+                    )}
+                    {g.attendancePosted && (
+                      <Badge variant="outline" className="text-[10px]">
+                        Attendance Posted
+                      </Badge>
+                    )}
+                    <Badge variant="outline" className="text-[11px]">
+                      {g.startTime || g.endTime ? "Custom Window" : "Default"}
+                    </Badge>
+                  </div>
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {formatDate(g.startTime ?? exam.startTime)} →{" "}
@@ -248,7 +270,9 @@ export function McqExamDetailsView({
           <CardHeader>
             <CardTitle>Uploaded Questions ({exam.questions.length})</CardTitle>
             <CardDescription>
-              Scoped exclusively to this MCQ exam.
+              {exam.canManage
+                ? "Default question pool scoped exclusively to this MCQ exam."
+                : `Active question pool for ${exam.groups[0]?.group.name ?? "assigned section"}. Use Schedule & Edit above to update a specific section's question bank.`}
             </CardDescription>
           </CardHeader>
           <CardContent>

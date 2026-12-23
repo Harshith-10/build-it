@@ -462,7 +462,7 @@ export function McqExamForm({
                         name="startTime"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel>Start Time *</FormLabel>
+                            <FormLabel>Start Time (Login Start Time) *</FormLabel>
                             <DateTimePicker
                               value={field.value}
                               onChange={field.onChange}
@@ -478,7 +478,7 @@ export function McqExamForm({
                         name="endTime"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel>End Time *</FormLabel>
+                            <FormLabel>End Time (Login End Time) *</FormLabel>
                             <DateTimePicker
                               value={field.value}
                               onChange={field.onChange}
@@ -751,8 +751,7 @@ export function McqExamForm({
                           </div>
                           <Badge variant="secondary" className="gap-1">
                             <FileSpreadsheet className="h-3 w-3" />
-                            Previewing {Math.min(activePool.length, 20)} of{" "}
-                            {activePool.length}
+                            Showing all {activePool.length} questions
                           </Badge>
                         </div>
 
@@ -779,7 +778,7 @@ export function McqExamForm({
                               </TableRow>
                             </TableHeader>
                             <TableBody>
-                              {activePool.slice(0, 20).map((q, idx) => (
+                              {activePool.map((q, idx) => (
                                 <TableRow
                                   key={`${idx}-${q.questionText.slice(0, 20)}`}
                                 >
@@ -894,7 +893,7 @@ export function McqExamForm({
                               render={({ field: startField }) => (
                                 <FormItem>
                                   <FormLabel className="text-xs">
-                                    Override Start
+                                    Override Start (Login Start Time)
                                   </FormLabel>
                                   <DateTimePicker
                                     value={startField.value || ""}
@@ -911,7 +910,7 @@ export function McqExamForm({
                               render={({ field: endField }) => (
                                 <FormItem>
                                   <FormLabel className="text-xs">
-                                    Override End
+                                    Override End (Login End Time)
                                   </FormLabel>
                                   <DateTimePicker
                                     value={endField.value || ""}

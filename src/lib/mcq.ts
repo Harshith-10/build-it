@@ -23,15 +23,15 @@ export function buildMcqTimingSnapshot({
   const startedAtMs = (
     startedAt instanceof Date ? startedAt : new Date(startedAt)
   ).getTime();
-  const durationDeadlineMs =
-    startedAtMs + Math.max(1, durationMinutes) * 60 * 1000;
-  const windowEndMs = windowEndTime
+  const safeDurationMs = Math.max(1, durationMinutes) * 60 * 1000;
+  const durationDeadlineMs = startedAtMs + safeDurationMs;
+  const windowDeadlineMs = windowEndTime
     ? (windowEndTime instanceof Date
         ? windowEndTime
         : new Date(windowEndTime)
-      ).getTime()
+      ).getTime() + safeDurationMs
     : durationDeadlineMs;
-  const deadlineMs = Math.min(durationDeadlineMs, windowEndMs);
+  const deadlineMs = Math.min(durationDeadlineMs, windowDeadlineMs);
   const graceDeadlineMs = deadlineMs + Math.max(0, graceMs);
   const serverNowMs = now.getTime();
   const remainingMs = deadlineMs - serverNowMs;
@@ -51,6 +51,34 @@ export function buildMcqTimingSnapshot({
           ? "grace_window"
           : "expired",
   };
+}
+
+/**
+ * Computes when an MCQ answer key unlocks across all assigned sections:
+ * latest section endTime + exam duration + submission grace buffer.
+ */
+export function computeMcqAnswerReleaseTime({
+  examEndTime,
+  groupEndTimes = [],
+  durationMinutes,
+  graceMs = EXAM_SUBMISSION_GRACE_MS,
+}: {
+  examEndTime: Date | string | number;
+  groupEndTimes?: Array<Date | string | number | null | undefined>;
+  durationMinutes: number;
+  graceMs?: number;
+}): Date {
+  const toMs = (value: Date | string | number) =>
+    (value instanceof Date ? value : new Date(value)).getTime();
+
+  const fallbackEndMs = toMs(examEndTime);
+  const effectiveEndTimes =
+    groupEndTimes.length > 0
+      ? groupEndTimes.map((end) => (end != null ? toMs(end) : fallbackEndMs))
+      : [fallbackEndMs];
+  const latestEndMs = Math.max(...effectiveEndTimes);
+  const safeDurationMs = Math.max(1, durationMinutes) * 60 * 1000;
+  return new Date(latestEndMs + safeDurationMs + Math.max(0, graceMs));
 }
 
 export type McqShuffleMode =
@@ -116,6 +144,10 @@ function normalizeCorrectOptions(raw: unknown): McqOptionKey[] | null {
     .filter(Boolean);
 
   if (tokens.length === 0) return null;
+
+  if (tokens.length === 1 && /^[A-Da-d]{2,4}$/.test(tokens[0])) {
+    return sortMcqOptions(tokens[0].toUpperCase().split("") as McqOptionKey[]);
+  }
 
   const parsed: McqOptionKey[] = [];
   for (const token of tokens) {

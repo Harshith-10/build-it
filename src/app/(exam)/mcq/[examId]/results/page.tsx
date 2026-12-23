@@ -3,7 +3,6 @@ import { AlertTriangle, ArrowLeft, Clock, Lock, Trophy } from "lucide-react";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { resolveStudentMcqWindow } from "@/actions/student/mcq";
 import { McqMarkdown } from "@/components/mcq/mcq-markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,6 +18,7 @@ import { db } from "@/db";
 import { mcqAttempts, mcqQuestions } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
 import {
+  computeMcqAnswerReleaseTime,
   normalizeMcqSelectedOptions,
   resolveCorrectOptions,
   resolveQuestionType,
@@ -48,7 +48,13 @@ export default async function McqResultsPage({
       eq(mcqAttempts.userId, session.user.id),
     ),
     with: {
-      exam: true,
+      exam: {
+        with: {
+          groups: {
+            columns: { endTime: true },
+          },
+        },
+      },
       answers: true,
     },
   });
@@ -61,10 +67,13 @@ export default async function McqResultsPage({
     redirect(`/mcq/${examId}/session`);
   }
 
-  const resolvedWindow = await resolveStudentMcqWindow(examId, session.user.id);
-  const effectiveEnd = resolvedWindow?.effectiveEnd ?? attempt.exam.endTime;
+  const answerReleaseTime = computeMcqAnswerReleaseTime({
+    examEndTime: attempt.exam.endTime,
+    groupEndTimes: attempt.exam.groups.map((g) => g.endTime),
+    durationMinutes: attempt.exam.durationMinutes,
+  });
   const now = new Date();
-  const isAnswerKeyUnlocked = now > effectiveEnd;
+  const isAnswerKeyUnlocked = now > answerReleaseTime;
 
   const totalQuestions = attempt.assignedQuestions.length;
   const totalMarks = Number(
@@ -144,7 +153,7 @@ export default async function McqResultsPage({
                 <Lock className="h-3 w-3" />
                 Answer Key Unlocks After{" "}
                 <LocalDateTimeText
-                  value={effectiveEnd}
+                  value={answerReleaseTime}
                   options={{
                     month: "short",
                     day: "numeric",
@@ -213,9 +222,9 @@ export default async function McqResultsPage({
               </CardTitle>
               <CardDescription>
                 Your score has been recorded. Correct answers will be visible
-                here automatically once the exam ends at{" "}
+                here automatically after{" "}
                 <LocalDateTimeText
-                  value={effectiveEnd}
+                  value={answerReleaseTime}
                   options={{
                     month: "short",
                     day: "numeric",

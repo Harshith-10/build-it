@@ -1,6 +1,6 @@
 "use server";
 
-import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db } from "@/db";
 import { userGroupMembers } from "@/db/schema/groups";
@@ -158,20 +158,26 @@ export async function getMcqExams({
   ]);
 
   const examIds = rows.map((r) => r.id);
-  const questionCountsMap = new Map<string, number>();
+  const defaultCountsMap = new Map<string, number>();
+  const sectionCountsMap = new Map<string, number>();
 
   if (examIds.length > 0) {
     const qCounts = await db
       .select({
         examId: mcqQuestions.examId,
+        groupId: mcqQuestions.groupId,
         count: sql<number>`count(*)`,
       })
       .from(mcqQuestions)
       .where(inArray(mcqQuestions.examId, examIds))
-      .groupBy(mcqQuestions.examId);
+      .groupBy(mcqQuestions.examId, mcqQuestions.groupId);
 
     for (const qc of qCounts) {
-      questionCountsMap.set(qc.examId, Number(qc.count));
+      if (qc.groupId === null) {
+        defaultCountsMap.set(qc.examId, Number(qc.count));
+      } else {
+        sectionCountsMap.set(`${qc.examId}:${qc.groupId}`, Number(qc.count));
+      }
     }
   }
 
@@ -194,6 +200,15 @@ export async function getMcqExams({
         ? facultyGroups[0].endTime
         : row.endTime;
 
+    const defaultPoolSize = defaultCountsMap.get(row.id) ?? 0;
+    const primarySectionPool =
+      !isAdmin && facultyGroups[0]
+        ? sectionCountsMap.get(`${row.id}:${facultyGroups[0].groupId}`)
+        : undefined;
+    const attendancePosted =
+      facultyGroups.length > 0 &&
+      facultyGroups.every((g) => g.attendancePosted);
+
     return {
       id: row.id,
       title: row.title,
@@ -205,9 +220,12 @@ export async function getMcqExams({
       questionCount: row.questionCount,
       marksPerQuestion: row.marksPerQuestion,
       totalMarks: Number((row.questionCount * row.marksPerQuestion).toFixed(2)),
-      poolSize: questionCountsMap.get(row.id) ?? 0,
+      poolSize:
+        primarySectionPool && primarySectionPool > 0
+          ? primarySectionPool
+          : defaultPoolSize,
       shuffleMode: row.shuffleMode,
-      attendancePosted: row.attendancePosted,
+      attendancePosted,
       status: deriveMcqExamStatus(effectiveStart, effectiveEnd, now),
       createdAt: row.createdAt,
       sections: facultyGroups.map((g) => ({
@@ -265,11 +283,6 @@ export async function getMcqExamById(examId: string) {
     }
   }
 
-  const attemptCountRes = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(mcqAttempts)
-    .where(eq(mcqAttempts.examId, examId));
-
   const assignedGroupFacultyMap = new Map<string, typeof exam.groupFaculty>();
   for (const gf of exam.groupFaculty) {
     const existing = assignedGroupFacultyMap.get(gf.groupId) ?? [];
@@ -285,6 +298,93 @@ export async function getMcqExamById(examId: string) {
         ),
       );
 
+  const visibleGroupIds = visibleGroups.map((g) => g.groupId);
+  const attemptRows = await db.query.mcqAttempts.findMany({
+    where: eq(mcqAttempts.examId, examId),
+    columns: { userId: true },
+  });
+  const attemptUserIds = new Set(attemptRows.map((a) => a.userId));
+  const sectionHasAttemptsSet = new Set<string>();
+
+  if (attemptUserIds.size > 0 && visibleGroupIds.length > 0) {
+    const memberships = await db.query.userGroupMembers.findMany({
+      where: and(
+        inArray(userGroupMembers.groupId, visibleGroupIds),
+        inArray(userGroupMembers.userId, Array.from(attemptUserIds)),
+      ),
+      columns: { groupId: true },
+    });
+    for (const m of memberships) {
+      sectionHasAttemptsSet.add(m.groupId);
+    }
+  }
+
+  const mapQuestion = (q: (typeof exam.questions)[number]) => {
+    const correctOptions = resolveCorrectOptions(q);
+    return {
+      id: q.id,
+      questionOrder: q.questionOrder,
+      questionText: q.questionText,
+      optionA: q.optionA,
+      optionB: q.optionB,
+      optionC: q.optionC,
+      optionD: q.optionD,
+      questionType: resolveQuestionType({
+        questionType: q.questionType,
+        correctOptions,
+      }),
+      correctOption: correctOptions[0],
+      correctOptions,
+    };
+  };
+
+  const defaultQuestions = exam.questions
+    .filter((q) => q.groupId === null)
+    .map(mapQuestion);
+  const sectionQuestionsMap = new Map<
+    string,
+    ReturnType<typeof mapQuestion>[]
+  >();
+  for (const q of exam.questions) {
+    if (!q.groupId) continue;
+    const existingList = sectionQuestionsMap.get(q.groupId) ?? [];
+    existingList.push(mapQuestion(q));
+    sectionQuestionsMap.set(q.groupId, existingList);
+  }
+
+  const mappedGroups = visibleGroups.map((g) => {
+    const facultyEntries = assignedGroupFacultyMap.get(g.groupId) ?? [];
+    const customQuestions = sectionQuestionsMap.get(g.groupId) ?? [];
+    const hasCustomQuestionBank = customQuestions.length > 0;
+    const effectiveQuestions = hasCustomQuestionBank
+      ? customQuestions
+      : defaultQuestions;
+
+    return {
+      groupId: g.groupId,
+      group: g.group,
+      startTime: g.startTime,
+      endTime: g.endTime,
+      attendancePosted: g.attendancePosted,
+      hasAttempts: sectionHasAttemptsSet.has(g.groupId),
+      hasCustomQuestionBank,
+      poolSize: effectiveQuestions.length,
+      questions: effectiveQuestions,
+      facultyIds: facultyEntries.map((f) => f.facultyId),
+      facultyList: facultyEntries.map((f) => ({
+        id: f.faculty.id,
+        name: f.faculty.name,
+        email: f.faculty.email,
+      })),
+    };
+  });
+
+  const primaryQuestions = isAdmin
+    ? defaultQuestions
+    : (mappedGroups[0]?.questions ?? defaultQuestions);
+  const attendancePosted =
+    mappedGroups.length > 0 && mappedGroups.every((g) => g.attendancePosted);
+
   return {
     id: exam.id,
     title: exam.title,
@@ -297,52 +397,26 @@ export async function getMcqExamById(examId: string) {
     marksPerQuestion: exam.marksPerQuestion,
     totalMarks: Number((exam.questionCount * exam.marksPerQuestion).toFixed(2)),
     shuffleMode: exam.shuffleMode,
-    attendancePosted: exam.attendancePosted,
+    attendancePosted,
     createdAt: exam.createdAt,
-    hasAttempts: Number(attemptCountRes[0]?.count || 0) > 0,
+    hasAttempts: attemptRows.length > 0,
     canManage: isAdmin,
-    questions: exam.questions.map((q) => {
-      const correctOptions = resolveCorrectOptions(q);
-      return {
-        id: q.id,
-        questionOrder: q.questionOrder,
-        questionText: q.questionText,
-        optionA: q.optionA,
-        optionB: q.optionB,
-        optionC: q.optionC,
-        optionD: q.optionD,
-        questionType: resolveQuestionType({
-          questionType: q.questionType,
-          correctOptions,
-        }),
-        correctOption: correctOptions[0],
-        correctOptions,
-      };
-    }),
-    poolSize: exam.questions.length,
-    groups: visibleGroups.map((g) => {
-      const facultyEntries = assignedGroupFacultyMap.get(g.groupId) ?? [];
-      return {
-        groupId: g.groupId,
-        group: g.group,
-        startTime: g.startTime,
-        endTime: g.endTime,
-        facultyIds: facultyEntries.map((f) => f.facultyId),
-        facultyList: facultyEntries.map((f) => ({
-          id: f.faculty.id,
-          name: f.faculty.name,
-          email: f.faculty.email,
-        })),
-      };
-    }),
+    questions: primaryQuestions,
+    poolSize: primaryQuestions.length,
+    groups: mappedGroups,
   };
 }
 
-function buildMcqQuestionRows(examId: string, questions: McqQuestionInput[]) {
+function buildMcqQuestionRows(
+  examId: string,
+  questions: McqQuestionInput[],
+  groupId: string | null = null,
+) {
   return questions.map((q, idx) => {
     const correctOptions = resolveCorrectOptions(q);
     return {
       examId,
+      groupId,
       questionOrder: idx + 1,
       questionText: q.questionText,
       optionA: q.optionA,
@@ -357,6 +431,52 @@ function buildMcqQuestionRows(examId: string, questions: McqQuestionInput[]) {
       correctOptions,
     };
   });
+}
+
+function validateQuestionRowsInput(questions: McqQuestionInput[]): string | null {
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return "Please upload a CSV or XLSX question bank.";
+  }
+
+  for (let idx = 0; idx < questions.length; idx++) {
+    const q = questions[idx];
+    const correctOptions = resolveCorrectOptions(q);
+    if (
+      !q.questionText?.trim() ||
+      !q.optionA?.trim() ||
+      !q.optionB?.trim() ||
+      !q.optionC?.trim() ||
+      !q.optionD?.trim() ||
+      correctOptions.length === 0
+    ) {
+      return `Question #${idx + 1} is missing required fields or correct options.`;
+    }
+  }
+
+  return null;
+}
+
+async function hasSectionMcqAttempts(
+  examId: string,
+  groupId: string,
+): Promise<boolean> {
+  const members = await db.query.userGroupMembers.findMany({
+    where: eq(userGroupMembers.groupId, groupId),
+    columns: { userId: true },
+  });
+  const memberIds = members.map((m) => m.userId);
+  if (memberIds.length === 0) return false;
+
+  const attemptRes = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(mcqAttempts)
+    .where(
+      and(
+        eq(mcqAttempts.examId, examId),
+        inArray(mcqAttempts.userId, memberIds),
+      ),
+    );
+  return Number(attemptRes[0]?.count || 0) > 0;
 }
 
 export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
@@ -434,7 +554,10 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
       }
 
       const existingQuestions = await db.query.mcqQuestions.findMany({
-        where: eq(mcqQuestions.examId, input.id),
+        where: and(
+          eq(mcqQuestions.examId, input.id),
+          isNull(mcqQuestions.groupId),
+        ),
         columns: {
           id: true,
           questionType: true,
@@ -493,6 +616,14 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
       }
 
       const examId = input.id;
+      const existingExamGroups = await db.query.mcqExamGroups.findMany({
+        where: eq(mcqExamGroups.examId, examId),
+        columns: { groupId: true, attendancePosted: true },
+      });
+      const existingPostedMap = new Map(
+        existingExamGroups.map((g) => [g.groupId, g.attendancePosted]),
+      );
+
       await db.transaction(async (tx) => {
         await tx
           .update(mcqExams)
@@ -510,10 +641,17 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
           .where(eq(mcqExams.id, examId));
 
         if (newQuestions && newQuestions.length > 0) {
-          await tx.delete(mcqQuestions).where(eq(mcqQuestions.examId, examId));
+          await tx
+            .delete(mcqQuestions)
+            .where(
+              and(
+                eq(mcqQuestions.examId, examId),
+                isNull(mcqQuestions.groupId),
+              ),
+            );
           await tx
             .insert(mcqQuestions)
-            .values(buildMcqQuestionRows(examId, newQuestions));
+            .values(buildMcqQuestionRows(examId, newQuestions, null));
         }
 
         await tx.delete(mcqExamGroups).where(eq(mcqExamGroups.examId, examId));
@@ -527,6 +665,7 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
             groupId: a.groupId,
             startTime: a.startTime ? new Date(a.startTime) : null,
             endTime: a.endTime ? new Date(a.endTime) : null,
+            attendancePosted: existingPostedMap.get(a.groupId) ?? false,
           })),
         );
 
@@ -633,37 +772,26 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
 
 export async function updateMcqQuestionBank({
   examId,
+  groupId,
   questions,
 }: {
   examId: string;
+  groupId?: string | null;
   questions: McqQuestionInput[];
 }): Promise<{ success: boolean; poolSize?: number; error?: string }> {
   const session = await requireFacultyOrAdmin();
   const isAdmin = session.user.role === "admin";
 
-  if (!Array.isArray(questions) || questions.length === 0) {
-    return {
-      success: false,
-      error: "Please upload a CSV or XLSX question bank.",
-    };
+  const validationError = validateQuestionRowsInput(questions);
+  if (validationError) {
+    return { success: false, error: validationError };
   }
 
-  for (let idx = 0; idx < questions.length; idx++) {
-    const q = questions[idx];
-    const correctOptions = resolveCorrectOptions(q);
-    if (
-      !q.questionText?.trim() ||
-      !q.optionA?.trim() ||
-      !q.optionB?.trim() ||
-      !q.optionC?.trim() ||
-      !q.optionD?.trim() ||
-      correctOptions.length === 0
-    ) {
-      return {
-        success: false,
-        error: `Question #${idx + 1} is missing required fields or correct options.`,
-      };
-    }
+  if (!isAdmin && !groupId) {
+    return {
+      success: false,
+      error: "Please select a section to update its question bank.",
+    };
   }
 
   try {
@@ -676,10 +804,11 @@ export async function updateMcqQuestionBank({
       return { success: false, error: "MCQ Exam not found." };
     }
 
-    if (!isAdmin) {
+    if (!isAdmin && groupId) {
       const assignment = await db.query.mcqExamGroupFaculty.findFirst({
         where: and(
           eq(mcqExamGroupFaculty.examId, examId),
+          eq(mcqExamGroupFaculty.groupId, groupId),
           eq(mcqExamGroupFaculty.facultyId, session.user.id),
         ),
         columns: { id: true },
@@ -687,21 +816,33 @@ export async function updateMcqQuestionBank({
       if (!assignment) {
         return {
           success: false,
-          error: "You are not assigned to update this exam's question bank.",
+          error:
+            "You are not assigned to update this section's question bank.",
         };
       }
     }
 
-    const attemptCountRes = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(mcqAttempts)
-      .where(eq(mcqAttempts.examId, examId));
-    if (Number(attemptCountRes[0]?.count || 0) > 0) {
-      return {
-        success: false,
-        error:
-          "Cannot replace the question bank after students have already started attempts.",
-      };
+    if (groupId) {
+      const sectionHasAttempts = await hasSectionMcqAttempts(examId, groupId);
+      if (sectionHasAttempts) {
+        return {
+          success: false,
+          error:
+            "Cannot replace the question bank for this section after students have already started attempts.",
+        };
+      }
+    } else {
+      const attemptCountRes = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(mcqAttempts)
+        .where(eq(mcqAttempts.examId, examId));
+      if (Number(attemptCountRes[0]?.count || 0) > 0) {
+        return {
+          success: false,
+          error:
+            "Cannot replace the default question bank after students have already started attempts.",
+        };
+      }
     }
 
     if (exam.questionCount > questions.length) {
@@ -719,11 +860,21 @@ export async function updateMcqQuestionBank({
       };
     }
 
+    const targetGroupId = groupId ?? null;
     await db.transaction(async (tx) => {
-      await tx.delete(mcqQuestions).where(eq(mcqQuestions.examId, examId));
+      await tx
+        .delete(mcqQuestions)
+        .where(
+          targetGroupId
+            ? and(
+                eq(mcqQuestions.examId, examId),
+                eq(mcqQuestions.groupId, targetGroupId),
+              )
+            : and(eq(mcqQuestions.examId, examId), isNull(mcqQuestions.groupId)),
+        );
       await tx
         .insert(mcqQuestions)
-        .values(buildMcqQuestionRows(examId, questions));
+        .values(buildMcqQuestionRows(examId, questions, targetGroupId));
       await tx
         .update(mcqExams)
         .set({ updatedAt: new Date() })
@@ -737,6 +888,127 @@ export async function updateMcqQuestionBank({
     return {
       success: false,
       error: "Failed to update MCQ question bank.",
+    };
+  }
+}
+
+export async function saveMcqSectionScheduleAndQb({
+  examId,
+  groupId,
+  startTime,
+  endTime,
+  questions,
+}: {
+  examId: string;
+  groupId: string;
+  startTime: string;
+  endTime: string;
+  questions?: McqQuestionInput[];
+}): Promise<{ success: boolean; error?: string }> {
+  const session = await requireFacultyOrAdmin();
+  const isAdmin = session.user.role === "admin";
+
+  const start = new Date(startTime);
+  const end = new Date(endTime);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return { success: false, error: "Valid start and end times are required." };
+  }
+  if (end <= start) {
+    return { success: false, error: "End time must be after start time." };
+  }
+
+  if (!isAdmin) {
+    const mapping = await db.query.mcqExamGroupFaculty.findFirst({
+      where: and(
+        eq(mcqExamGroupFaculty.examId, examId),
+        eq(mcqExamGroupFaculty.groupId, groupId),
+        eq(mcqExamGroupFaculty.facultyId, session.user.id),
+      ),
+    });
+    if (!mapping) {
+      return {
+        success: false,
+        error: "You are not assigned to manage this section.",
+      };
+    }
+  }
+
+  const hasNewQuestions = Array.isArray(questions) && questions.length > 0;
+  if (hasNewQuestions && questions) {
+    const validationError = validateQuestionRowsInput(questions);
+    if (validationError) {
+      return { success: false, error: validationError };
+    }
+
+    const exam = await db.query.mcqExams.findFirst({
+      where: eq(mcqExams.id, examId),
+      columns: { id: true, questionCount: true },
+    });
+    if (!exam) {
+      return { success: false, error: "MCQ Exam not found." };
+    }
+
+    const sectionHasAttempts = await hasSectionMcqAttempts(examId, groupId);
+    if (sectionHasAttempts) {
+      return {
+        success: false,
+        error:
+          "Cannot replace the question bank for this section after students have already started attempts.",
+      };
+    }
+
+    if (exam.questionCount > questions.length) {
+      return {
+        success: false,
+        error: `Selected question count (${exam.questionCount}) cannot exceed uploaded pool size (${questions.length}).`,
+      };
+    }
+
+    const splitCheck = validateMcqPoolSplit(questions, exam.questionCount);
+    if (!splitCheck.valid) {
+      return { success: false, error: splitCheck.error };
+    }
+  }
+
+  try {
+    await db.transaction(async (tx) => {
+      await tx
+        .update(mcqExamGroups)
+        .set({ startTime: start, endTime: end })
+        .where(
+          and(
+            eq(mcqExamGroups.examId, examId),
+            eq(mcqExamGroups.groupId, groupId),
+          ),
+        );
+
+      if (hasNewQuestions && questions) {
+        await tx
+          .delete(mcqQuestions)
+          .where(
+            and(
+              eq(mcqQuestions.examId, examId),
+              eq(mcqQuestions.groupId, groupId),
+            ),
+          );
+        await tx
+          .insert(mcqQuestions)
+          .values(buildMcqQuestionRows(examId, questions, groupId));
+      }
+
+      await tx
+        .update(mcqExams)
+        .set({ updatedAt: new Date() })
+        .where(eq(mcqExams.id, examId));
+    });
+
+    revalidateMcqPaths(examId);
+    return { success: true };
+  } catch (err) {
+    console.error("[saveMcqSectionScheduleAndQb]", err);
+    return {
+      success: false,
+      error: "Failed to save section schedule and question bank.",
     };
   }
 }
@@ -972,10 +1244,16 @@ export async function getMcqAttendance(
         return keyA.localeCompare(keyB);
       });
 
+    const targetGroups = access.exam.groups.filter((g) =>
+      access.targetGroupIds.includes(g.groupId),
+    );
+    const attendancePosted =
+      targetGroups.length > 0 && targetGroups.every((g) => g.attendancePosted);
+
     return {
       success: true,
       data: {
-        attendancePosted: access.exam.attendancePosted,
+        attendancePosted,
         hasSavedSectionAttendance,
         students,
       },
@@ -1056,17 +1334,23 @@ export async function saveMcqAttendance(params: {
 
 export async function postMcqAttendance(
   examId: string,
+  filterGroupId?: string,
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const access = await resolveMcqAttendanceAccess(examId);
+    const access = await resolveMcqAttendanceAccess(examId, filterGroupId);
     if (!access.ok) {
       return { success: false, error: access.error };
     }
 
     await db
-      .update(mcqExams)
+      .update(mcqExamGroups)
       .set({ attendancePosted: true })
-      .where(eq(mcqExams.id, examId));
+      .where(
+        and(
+          eq(mcqExamGroups.examId, examId),
+          inArray(mcqExamGroups.groupId, access.targetGroupIds),
+        ),
+      );
 
     revalidateMcqPaths(examId);
     return { success: true };
