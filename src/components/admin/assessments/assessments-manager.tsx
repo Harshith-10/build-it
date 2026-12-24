@@ -25,6 +25,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
   Users,
 } from "lucide-react";
@@ -94,6 +95,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import {
   Table,
   TableBody,
@@ -1419,6 +1421,7 @@ function AssessmentFormDialog({
   const [questionCount, setQuestionCount] = useState(isLab ? 2 : 3);
   const [startTimeInput, setStartTimeInput] = useState("");
   const [endTimeInput, setEndTimeInput] = useState("");
+  const [requireShieldIt, setRequireShieldIt] = useState(true);
   const [collectionSearch, setCollectionSearch] = useState("");
   const [collectionsOpen, setCollectionsOpen] = useState(false);
   const [groupSearch, setGroupSearch] = useState("");
@@ -1499,6 +1502,7 @@ function AssessmentFormDialog({
       );
       setStartTimeInput(toDatetimeLocalString(initial.startTime));
       setEndTimeInput(toDatetimeLocalString(initial.endTime));
+      setRequireShieldIt(initial.requireShieldIt ?? true);
 
       if (!isLab) {
         const existingParts = getMultiPartStrategyParts(
@@ -1562,6 +1566,7 @@ function AssessmentFormDialog({
       const defaultEnd = new Date(now.getTime() + 3 * 60 * 60 * 1000);
       setStartTimeInput(toDatetimeLocalString(now));
       setEndTimeInput(toDatetimeLocalString(defaultEnd));
+      setRequireShieldIt(true);
 
       if (categoryType === "lab_assessment") {
         const targetId = fixedLabId || availableLabs[0]?.id || "";
@@ -1747,6 +1752,7 @@ function AssessmentFormDialog({
           startTime: startTimeInput ? new Date(startTimeInput) : null,
           endTime: endTimeInput ? new Date(endTimeInput) : null,
           requiresPin: false,
+          requireShieldIt,
           strategyType: "multi_part",
           gradingStrategy: "multi_part",
           parts: validation.normalizedParts,
@@ -1793,6 +1799,7 @@ function AssessmentFormDialog({
         startTime: startTimeInput ? new Date(startTimeInput) : null,
         endTime: endTimeInput ? new Date(endTimeInput) : null,
         requiresPin: false,
+        requireShieldIt,
         strategyType: "random_n",
         strategyConfig: {
           count: Number(questionCount) || (isLab ? 2 : 3),
@@ -2239,6 +2246,31 @@ function AssessmentFormDialog({
                   onChange={(e) => setEndTimeInput(e.target.value)}
                   className="text-xs sm:text-sm"
                   required
+                />
+              </div>
+            </div>
+
+            {/* ShieldIt Extension Proctoring Toggle */}
+            <div className="border-t pt-3">
+              <div className="flex flex-row items-center justify-between gap-4 rounded-lg border p-3.5 sm:p-4 shadow-xs">
+                <div className="space-y-0.5">
+                  <Label
+                    htmlFor="require-shieldit"
+                    className="text-xs sm:text-sm font-semibold flex items-center gap-2 cursor-pointer"
+                  >
+                    <ShieldCheck className="h-4 w-4 sm:h-5 sm:w-5 text-primary shrink-0" />
+                    Require ShieldIt Extension Proctoring
+                  </Label>
+                  <p className="text-[11px] sm:text-xs text-muted-foreground">
+                    Enforces secure environment: pauses unauthorized
+                    extensions/AI assistants, detects secondary monitors, and
+                    monitors tab focus.
+                  </p>
+                </div>
+                <Switch
+                  id="require-shieldit"
+                  checked={requireShieldIt}
+                  onCheckedChange={setRequireShieldIt}
                 />
               </div>
             </div>
