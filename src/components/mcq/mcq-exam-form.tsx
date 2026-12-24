@@ -16,7 +16,11 @@ import {
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { useEffect, useState } from "react";
-import { useFieldArray, useForm } from "react-hook-form";
+import {
+  type FieldErrors,
+  useFieldArray,
+  useForm,
+} from "react-hook-form";
 import { toast } from "sonner";
 import * as z from "zod";
 import { getAvailableFaculty } from "@/actions/admin/exams";
@@ -62,7 +66,13 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import type { McqOptionKey, McqQuestionType } from "@/db/schema/mcq";
+import type {
+  McqDifficulty,
+  McqOptionKey,
+  McqQuestionType,
+  McqStrategyConfig,
+  McqStrategyType,
+} from "@/db/schema/mcq";
 import {
   downloadMcqSampleTemplate,
   type McqParseError,
@@ -70,6 +80,7 @@ import {
   type McqShuffleMode,
   parseMcqWorkbook,
   resolveCorrectOptions,
+  resolveMcqDifficulty,
   resolveQuestionType,
   validateMcqPoolSplit,
 } from "@/lib/mcq";
@@ -83,9 +94,15 @@ const mcqFormSchema = z.object({
   timePerQuestionMinutes: z.coerce
     .number()
     .positive("Time per question must be greater than 0"),
-  questionCount: z.coerce
-    .number()
-    .min(1, "Number of questions must be at least 1"),
+  strategyType: z.enum(["random_n", "difficulty_mix"]).default("random_n"),
+  strategyConfig: z
+    .object({
+      easy: z.coerce.number().min(0).default(0),
+      medium: z.coerce.number().min(0).default(0),
+      hard: z.coerce.number().min(0).default(0),
+    })
+    .default({ easy: 0, medium: 0, hard: 0 }),
+  questionCount: z.coerce.number().min(0).default(30),
   marksPerQuestion: z.coerce
     .number()
     .positive("Marks per question must be greater than 0"),
@@ -114,6 +131,8 @@ export interface McqExamInitialData {
   endTime: Date | string;
   durationMinutes?: number;
   timePerQuestionMinutes?: number | null;
+  strategyType?: McqStrategyType;
+  strategyConfig?: McqStrategyConfig | null;
   questionCount: number;
   marksPerQuestion: number;
   shuffleMode: McqShuffleMode;
@@ -126,6 +145,9 @@ export interface McqExamInitialData {
     optionB: string;
     optionC: string;
     optionD: string;
+    optionE?: string | null;
+    optionF?: string | null;
+    difficulty?: McqDifficulty | string;
     questionType?: McqQuestionType;
     correctOption: McqOptionKey;
     correctOptions?: McqOptionKey[];
@@ -137,6 +159,39 @@ export interface McqExamInitialData {
     endTime: Date | string | null;
     facultyIds: string[];
   }>;
+}
+
+function getTabLabelForMcqField(fieldName: string): string {
+  if (
+    fieldName === "title" ||
+    fieldName === "description" ||
+    fieldName === "startTime" ||
+    fieldName === "endTime"
+  ) {
+    return "Basic Details";
+  }
+  if (fieldName === "assignments") {
+    return "Assignments";
+  }
+  return "Questions & Grading";
+}
+
+function collectErrorMessages(err: unknown, out: string[] = []): string[] {
+  if (!err || typeof err !== "object") return out;
+  if ("message" in err && typeof err.message === "string" && err.message) {
+    out.push(err.message);
+    return out;
+  }
+  if (Array.isArray(err)) {
+    for (const item of err) {
+      collectErrorMessages(item, out);
+    }
+    return out;
+  }
+  for (const val of Object.values(err)) {
+    collectErrorMessages(val, out);
+  }
+  return out;
 }
 
 export function McqExamForm({
@@ -189,6 +244,15 @@ export function McqExamForm({
                     ).toFixed(2),
                   )
                 : 1.5,
+          strategyType:
+            initialData.strategyType === "difficulty_mix"
+              ? "difficulty_mix"
+              : "random_n",
+          strategyConfig: {
+            easy: initialData.strategyConfig?.easy ?? 0,
+            medium: initialData.strategyConfig?.medium ?? 0,
+            hard: initialData.strategyConfig?.hard ?? 0,
+          },
           questionCount: initialData.questionCount,
           marksPerQuestion: initialData.marksPerQuestion,
           shuffleMode: initialData.shuffleMode,
@@ -206,6 +270,8 @@ export function McqExamForm({
           startTime: "",
           endTime: "",
           timePerQuestionMinutes: 1.5,
+          strategyType: "random_n",
+          strategyConfig: { easy: 10, medium: 10, hard: 10 },
           questionCount: 30,
           marksPerQuestion: 1,
           shuffleMode: "both",
@@ -227,6 +293,9 @@ export function McqExamForm({
         optionB: q.optionB,
         optionC: q.optionC,
         optionD: q.optionD,
+        optionE: q.optionE ?? null,
+        optionF: q.optionF ?? null,
+        difficulty: resolveMcqDifficulty(q.difficulty),
         questionType: resolveQuestionType({
           questionType: q.questionType,
           correctOptions,
@@ -240,7 +309,27 @@ export function McqExamForm({
   const activePool =
     uploadedQuestions.length > 0 ? uploadedQuestions : existingPool;
 
-  const questionCountVal = Number(form.watch("questionCount") || 0);
+  const strategyTypeVal = form.watch("strategyType") ?? "random_n";
+  const easyCountVal = Math.max(
+    0,
+    Math.floor(Number(form.watch("strategyConfig.easy") || 0)),
+  );
+  const mediumCountVal = Math.max(
+    0,
+    Math.floor(Number(form.watch("strategyConfig.medium") || 0)),
+  );
+  const hardCountVal = Math.max(
+    0,
+    Math.floor(Number(form.watch("strategyConfig.hard") || 0)),
+  );
+  const rawQuestionCountVal = Math.max(
+    0,
+    Math.floor(Number(form.watch("questionCount") || 0)),
+  );
+  const questionCountVal =
+    strategyTypeVal === "difficulty_mix"
+      ? easyCountVal + mediumCountVal + hardCountVal
+      : rawQuestionCountVal;
   const marksPerQVal = Number(form.watch("marksPerQuestion") || 0);
   const timePerQuestionVal = Number(form.watch("timePerQuestionMinutes") || 0);
   const totalDurationMinutes =
@@ -250,7 +339,12 @@ export function McqExamForm({
   const totalMarksPreview = Number(
     (questionCountVal * marksPerQVal).toFixed(2),
   );
-  const poolSplit = validateMcqPoolSplit(activePool, questionCountVal || 1);
+  const poolSplit = validateMcqPoolSplit(
+    activePool,
+    questionCountVal,
+    strategyTypeVal,
+    { easy: easyCountVal, medium: mediumCountVal, hard: hardCountVal },
+  );
 
   const handleFileChange = async (file: File | null) => {
     if (!file) return;
@@ -274,9 +368,12 @@ export function McqExamForm({
         toast.success(
           `Loaded ${result.questions.length} valid question${result.questions.length === 1 ? "" : "s"} from ${file.name}.`,
         );
-        const currentCount = Number(form.getValues("questionCount") || 0);
-        if (currentCount > result.questions.length || currentCount < 1) {
-          form.setValue("questionCount", result.questions.length);
+        const currentStrategy = form.getValues("strategyType") ?? "random_n";
+        if (currentStrategy === "random_n") {
+          const currentCount = Number(form.getValues("questionCount") || 0);
+          if (currentCount > result.questions.length || currentCount < 1) {
+            form.setValue("questionCount", result.questions.length);
+          }
         }
       }
     } catch (err) {
@@ -304,44 +401,80 @@ export function McqExamForm({
   const onSubmit = async (data: McqFormValues) => {
     if (activePool.length === 0) {
       toast.error(
-        "Please upload a CSV or XLSX question bank in the Questions & Grading tab.",
+        "Questions & Grading: Please upload a CSV or XLSX question bank.",
       );
       return;
     }
-    if (data.questionCount > activePool.length) {
+
+    const effectiveStrategy: McqStrategyType =
+      data.strategyType === "difficulty_mix" ? "difficulty_mix" : "random_n";
+    const easyTarget = Math.max(
+      0,
+      Math.floor(Number(data.strategyConfig?.easy ?? 0)),
+    );
+    const mediumTarget = Math.max(
+      0,
+      Math.floor(Number(data.strategyConfig?.medium ?? 0)),
+    );
+    const hardTarget = Math.max(
+      0,
+      Math.floor(Number(data.strategyConfig?.hard ?? 0)),
+    );
+    const effectiveQuestionCount =
+      effectiveStrategy === "difficulty_mix"
+        ? easyTarget + mediumTarget + hardTarget
+        : Math.max(0, Math.floor(Number(data.questionCount)));
+
+    const effectiveStrategyConfig: McqStrategyConfig =
+      effectiveStrategy === "difficulty_mix"
+        ? { easy: easyTarget, medium: mediumTarget, hard: hardTarget }
+        : { count: effectiveQuestionCount };
+
+    if (effectiveQuestionCount < 1) {
       toast.error(
-        `No. of Questions (${data.questionCount}) cannot exceed uploaded pool (${activePool.length}).`,
+        effectiveStrategy === "difficulty_mix"
+          ? "Questions & Grading: Total Easy + Medium + Hard questions must be at least 1."
+          : "Questions & Grading: Number of questions must be at least 1.",
       );
       return;
     }
-    const submitSplit = validateMcqPoolSplit(activePool, data.questionCount);
+
+    const submitSplit = validateMcqPoolSplit(
+      activePool,
+      effectiveQuestionCount,
+      effectiveStrategy,
+      effectiveStrategyConfig,
+    );
     if (!submitSplit.valid) {
       toast.error(
-        submitSplit.error ||
-          "Question bank does not satisfy the 60% single / 40% multi split.",
+        `Questions & Grading: ${submitSplit.error || "Question bank does not match strategy counts."}`,
       );
       return;
     }
     if (new Date(data.endTime) <= new Date(data.startTime)) {
-      toast.error("End time must be after start time.");
+      form.setError("endTime", {
+        message: "End time must be after start time.",
+      });
+      toast.error("Basic Details: End time must be after start time.");
       return;
     }
     if (data.assignments.length === 0) {
-      toast.error(
-        "Please assign at least one group/section in the Assignments tab.",
-      );
+      toast.error("Assignments: Please assign at least one group/section.");
       return;
     }
 
     const computedDurationMinutes = Math.max(
       1,
-      Math.ceil(data.questionCount * data.timePerQuestionMinutes),
+      Math.ceil(effectiveQuestionCount * data.timePerQuestionMinutes),
     );
 
     setIsSubmitting(true);
     try {
       const res = await upsertMcqExam({
         ...data,
+        strategyType: effectiveStrategy,
+        strategyConfig: effectiveStrategyConfig,
+        questionCount: effectiveQuestionCount,
         durationMinutes: computedDurationMinutes,
         questions: uploadedQuestions.length > 0 ? uploadedQuestions : undefined,
       });
@@ -372,10 +505,30 @@ export function McqExamForm({
             .includes(groupSearch.trim().toLowerCase()),
     );
 
+  const onInvalid = (errors: FieldErrors<McqFormInput>) => {
+    const items: string[] = [];
+    for (const [fieldKey, errValue] of Object.entries(errors)) {
+      const tabLabel = getTabLabelForMcqField(fieldKey);
+      for (const message of collectErrorMessages(errValue)) {
+        items.push(`${tabLabel}: ${message}`);
+      }
+    }
+
+    if (items.length === 0) {
+      toast.error("Please fix the validation errors before saving.");
+      return;
+    }
+
+    toast.error(items[0], {
+      description:
+        items.length > 1 ? items.slice(1, 4).join(" • ") : undefined,
+    });
+  };
+
   return (
     <Form {...form}>
       <form
-        onSubmit={form.handleSubmit(onSubmit)}
+        onSubmit={form.handleSubmit(onSubmit, onInvalid)}
         className="flex flex-col h-full w-full min-h-0"
       >
         <Tabs defaultValue="basic" className="flex-1 flex flex-col min-h-0">
@@ -508,43 +661,42 @@ export function McqExamForm({
                   <CardHeader>
                     <CardTitle>Question Selection &amp; Grading</CardTitle>
                     <CardDescription>
-                      Configure Random N question sampling, fixed time per
-                      question (auto-computes total duration &amp;
+                      Choose Random N or Difficulty-Based sampling, fixed time
+                      per question (auto-computes total duration &amp;
                       auto-advances), marks per question (no negative marking),
                       and shuffle mode.
                     </CardDescription>
                   </CardHeader>
-                  <CardContent>
+                  <CardContent className="space-y-4">
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                       <FormField
                         control={form.control}
-                        name="questionCount"
+                        name="strategyType"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel>No. of Questions (Random N) *</FormLabel>
-                            <FormControl>
-                              <Input
-                                type="number"
-                                min={1}
-                                max={
-                                  activePool.length > 0
-                                    ? activePool.length
-                                    : undefined
-                                }
-                                value={
-                                  typeof field.value === "number"
-                                    ? field.value
-                                    : ""
-                                }
-                                onChange={(e) =>
-                                  field.onChange(Number(e.target.value))
-                                }
-                              />
-                            </FormControl>
+                            <FormLabel>Strategy Type *</FormLabel>
+                            <Select
+                              value={field.value}
+                              onValueChange={field.onChange}
+                            >
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Select strategy" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="random_n">
+                                  Random N Questions
+                                </SelectItem>
+                                <SelectItem value="difficulty_mix">
+                                  Difficulty Based (E / M / H)
+                                </SelectItem>
+                              </SelectContent>
+                            </Select>
                             <p className="text-xs text-muted-foreground">
-                              {activePool.length > 0
-                                ? `60% Single (${poolSplit.singleTarget}/${poolSplit.singleCount}) + 40% Multi (${poolSplit.multiTarget}/${poolSplit.multiCount}) per student.`
-                                : "Selects 60% single-correct and 40% multi-correct."}
+                              {strategyTypeVal === "difficulty_mix"
+                                ? `Total: ${questionCountVal} questions across Easy/Medium/Hard.`
+                                : "Samples N random questions per student."}
                             </p>
                             <FormMessage />
                           </FormItem>
@@ -649,6 +801,148 @@ export function McqExamForm({
                         )}
                       />
                     </div>
+
+                    {strategyTypeVal === "random_n" ? (
+                      <div className="max-w-xs">
+                        <FormField
+                          control={form.control}
+                          name="questionCount"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>
+                                No. of Questions (Random N) *
+                              </FormLabel>
+                              <FormControl>
+                                <Input
+                                  type="number"
+                                  min={1}
+                                  max={
+                                    activePool.length > 0
+                                      ? activePool.length
+                                      : undefined
+                                  }
+                                  value={
+                                    typeof field.value === "number"
+                                      ? field.value
+                                      : ""
+                                  }
+                                  onChange={(e) =>
+                                    field.onChange(Number(e.target.value))
+                                  }
+                                />
+                              </FormControl>
+                              <p className="text-xs text-muted-foreground">
+                                {activePool.length > 0
+                                  ? `Pool has ${activePool.length} questions (${poolSplit.singleCount} single, ${poolSplit.multiCount} multi). Prefers ~60/40 mix when available.`
+                                  : "Randomly selects N questions per student."}
+                              </p>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-lg border bg-muted/20 p-4">
+                        <FormField
+                          control={form.control}
+                          name="strategyConfig.easy"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>Easy Questions *</FormLabel>
+                              <FormControl>
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  max={
+                                    activePool.length > 0
+                                      ? poolSplit.easyCount
+                                      : undefined
+                                  }
+                                  value={
+                                    typeof field.value === "number"
+                                      ? field.value
+                                      : ""
+                                  }
+                                  onChange={(e) =>
+                                    field.onChange(Number(e.target.value))
+                                  }
+                                />
+                              </FormControl>
+                              <p className="text-xs text-muted-foreground">
+                                Available in pool: {poolSplit.easyCount}
+                              </p>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+
+                        <FormField
+                          control={form.control}
+                          name="strategyConfig.medium"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>Medium Questions *</FormLabel>
+                              <FormControl>
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  max={
+                                    activePool.length > 0
+                                      ? poolSplit.mediumCount
+                                      : undefined
+                                  }
+                                  value={
+                                    typeof field.value === "number"
+                                      ? field.value
+                                      : ""
+                                  }
+                                  onChange={(e) =>
+                                    field.onChange(Number(e.target.value))
+                                  }
+                                />
+                              </FormControl>
+                              <p className="text-xs text-muted-foreground">
+                                Available in pool: {poolSplit.mediumCount}
+                              </p>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+
+                        <FormField
+                          control={form.control}
+                          name="strategyConfig.hard"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>Hard Questions *</FormLabel>
+                              <FormControl>
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  max={
+                                    activePool.length > 0
+                                      ? poolSplit.hardCount
+                                      : undefined
+                                  }
+                                  value={
+                                    typeof field.value === "number"
+                                      ? field.value
+                                      : ""
+                                  }
+                                  onChange={(e) =>
+                                    field.onChange(Number(e.target.value))
+                                  }
+                                />
+                              </FormControl>
+                              <p className="text-xs text-muted-foreground">
+                                Available in pool: {poolSplit.hardCount}
+                              </p>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                      </div>
+                    )}
                   </CardContent>
                 </Card>
 
@@ -660,13 +954,17 @@ export function McqExamForm({
                         Required columns:{" "}
                         <code className="font-mono text-xs">
                           question, option_a, option_b, option_c, option_d,
-                          correct_option
+                          correct_option, difficulty_level
                         </code>{" "}
-                        (use <code className="font-mono text-xs">B</code> for
-                        single or <code className="font-mono text-xs">A,C</code>{" "}
-                        for multi-correct; optional{" "}
-                        <code className="font-mono text-xs">question_type</code>
-                        ). Supports Markdown &amp; code snippets.
+                        (optional:{" "}
+                        <code className="font-mono text-xs">
+                          option_e, option_f, question_type
+                        </code>
+                        ; use <code className="font-mono text-xs">easy</code>,{" "}
+                        <code className="font-mono text-xs">medium</code>,{" "}
+                        <code className="font-mono text-xs">hard</code> and{" "}
+                        <code className="font-mono text-xs">B</code> or{" "}
+                        <code className="font-mono text-xs">A,C</code>).
                       </CardDescription>
                     </div>
                     <Button
@@ -713,8 +1011,9 @@ export function McqExamForm({
                             : "Click or drag & drop your .xlsx or .csv file here"}
                         </div>
                         <div className="text-xs text-muted-foreground">
-                          Single-correct (e.g. B) &amp; Multi-correct (e.g. A,C)
-                          — 60% single / 40% multi selected per student
+                          Supports 4–6 options (A–D required, E &amp; F
+                          optional), single &amp; multi-correct, and
+                          easy/medium/hard difficulty levels
                         </div>
                       </div>
                     </button>
@@ -746,7 +1045,10 @@ export function McqExamForm({
                                 ? `${uploadedFileName}: ${activePool.length} valid questions ready`
                                 : `${activePool.length} questions currently stored in this exam`}{" "}
                               ({poolSplit.singleCount} single,{" "}
-                              {poolSplit.multiCount} multi)
+                              {poolSplit.multiCount} multi · Easy:{" "}
+                              {poolSplit.easyCount}, Medium:{" "}
+                              {poolSplit.mediumCount}, Hard:{" "}
+                              {poolSplit.hardCount})
                             </span>
                           </div>
                           <Badge variant="secondary" className="gap-1">
@@ -768,7 +1070,10 @@ export function McqExamForm({
                               <TableRow>
                                 <TableHead className="w-12">#</TableHead>
                                 <TableHead>Question</TableHead>
-                                <TableHead>Options (A–D)</TableHead>
+                                <TableHead>Options</TableHead>
+                                <TableHead className="w-24 text-center">
+                                  Difficulty
+                                </TableHead>
                                 <TableHead className="w-20 text-center">
                                   Type
                                 </TableHead>
@@ -805,6 +1110,30 @@ export function McqExamForm({
                                       <span className="font-semibold">D:</span>{" "}
                                       {q.optionD}
                                     </div>
+                                    {q.optionE?.trim() && (
+                                      <div>
+                                        <span className="font-semibold">
+                                          E:
+                                        </span>{" "}
+                                        {q.optionE}
+                                      </div>
+                                    )}
+                                    {q.optionF?.trim() && (
+                                      <div>
+                                        <span className="font-semibold">
+                                          F:
+                                        </span>{" "}
+                                        {q.optionF}
+                                      </div>
+                                    )}
+                                  </TableCell>
+                                  <TableCell className="text-center">
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[10px] capitalize"
+                                    >
+                                      {q.difficulty}
+                                    </Badge>
                                   </TableCell>
                                   <TableCell className="text-center">
                                     <Badge

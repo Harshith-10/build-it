@@ -9,9 +9,13 @@ import {
 import { db } from "@/db";
 import { mcqAttemptAnswers, mcqAttempts, mcqQuestions } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
-import { buildMcqTimingSnapshot, normalizeMcqSelectedOptions } from "@/lib/mcq";
+import {
+  buildMcqTimingSnapshot,
+  normalizeMcqSelectedOptions,
+  stripMcqMultiSelectHint,
+} from "@/lib/mcq";
 
-const DISPLAY_LABELS = ["A", "B", "C", "D"] as const;
+const DISPLAY_LABELS = ["A", "B", "C", "D", "E", "F"] as const;
 
 export default async function McqSessionPage({
   params,
@@ -69,6 +73,8 @@ export default async function McqSessionPage({
         optionB: true,
         optionC: true,
         optionD: true,
+        optionE: true,
+        optionF: true,
         questionType: true,
       },
     }),
@@ -91,12 +97,20 @@ export default async function McqSessionPage({
         B: q.optionB,
         C: q.optionC,
         D: q.optionD,
+        E: q.optionE ?? "",
+        F: q.optionF ?? "",
       };
+      const visibleOptionKeys = slot.optionOrder.filter(
+        (canonicalKey) => optionTexts[canonicalKey].trim().length > 0,
+      );
+      const isMulti = q.questionType === "multi";
       return {
         questionId: q.id,
-        questionText: q.questionText,
-        questionType: q.questionType === "multi" ? "multi" : "single",
-        options: slot.optionOrder.map((canonicalKey, idx) => ({
+        questionText: isMulti
+          ? stripMcqMultiSelectHint(q.questionText)
+          : q.questionText,
+        questionType: isMulti ? "multi" : "single",
+        options: visibleOptionKeys.map((canonicalKey, idx) => ({
           canonicalKey,
           displayLabel: DISPLAY_LABELS[idx] ?? canonicalKey,
           text: optionTexts[canonicalKey],

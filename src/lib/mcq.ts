@@ -1,8 +1,11 @@
 import * as XLSX from "xlsx";
 import type {
   McqAssignedQuestionSlot,
+  McqDifficulty,
   McqOptionKey,
   McqQuestionType,
+  McqStrategyConfig,
+  McqStrategyType,
 } from "@/db/schema/mcq";
 import { EXAM_SUBMISSION_GRACE_MS, type ExamTimingSnapshot } from "@/lib/exam";
 
@@ -93,6 +96,9 @@ export interface McqQuestionInput {
   optionB: string;
   optionC: string;
   optionD: string;
+  optionE?: string | null;
+  optionF?: string | null;
+  difficulty: McqDifficulty;
   questionType: McqQuestionType;
   correctOption: McqOptionKey;
   correctOptions: McqOptionKey[];
@@ -108,11 +114,32 @@ export interface McqParseResult {
   errors: McqParseError[];
 }
 
-const VALID_OPTIONS: McqOptionKey[] = ["A", "B", "C", "D"];
+const VALID_OPTIONS: McqOptionKey[] = ["A", "B", "C", "D", "E", "F"];
 
 export function sortMcqOptions(options: McqOptionKey[]): McqOptionKey[] {
   const unique = new Set(options);
   return VALID_OPTIONS.filter((opt) => unique.has(opt));
+}
+
+export function getPresentMcqOptionKeys(q: {
+  optionE?: string | null;
+  optionF?: string | null;
+}): McqOptionKey[] {
+  const keys: McqOptionKey[] = ["A", "B", "C", "D"];
+  if (q.optionE?.trim()) keys.push("E");
+  if (q.optionF?.trim()) keys.push("F");
+  return keys;
+}
+
+export function resolveMcqDifficulty(
+  raw: string | null | undefined,
+): McqDifficulty {
+  const val = String(raw ?? "")
+    .trim()
+    .toLowerCase();
+  if (val === "easy") return "easy";
+  if (val === "hard") return "hard";
+  return "medium";
 }
 
 function normalizeHeader(header: unknown): string {
@@ -131,6 +158,8 @@ function normalizeSingleOption(raw: unknown): McqOptionKey | null {
   if (val === "B" || val === "OPTION_B" || val === "2") return "B";
   if (val === "C" || val === "OPTION_C" || val === "3") return "C";
   if (val === "D" || val === "OPTION_D" || val === "4") return "D";
+  if (val === "E" || val === "OPTION_E" || val === "5") return "E";
+  if (val === "F" || val === "OPTION_F" || val === "6") return "F";
   return null;
 }
 
@@ -145,7 +174,7 @@ function normalizeCorrectOptions(raw: unknown): McqOptionKey[] | null {
 
   if (tokens.length === 0) return null;
 
-  if (tokens.length === 1 && /^[A-Da-d]{2,4}$/.test(tokens[0])) {
+  if (tokens.length === 1 && /^[A-Fa-f]{2,6}$/.test(tokens[0])) {
     return sortMcqOptions(tokens[0].toUpperCase().split("") as McqOptionKey[]);
   }
 
@@ -157,6 +186,14 @@ function normalizeCorrectOptions(raw: unknown): McqOptionKey[] | null {
   }
 
   return sortMcqOptions(parsed);
+}
+
+function normalizeDifficultyInput(raw: string): McqDifficulty | null {
+  const val = raw.trim().toLowerCase();
+  if (val === "easy") return "easy";
+  if (val === "medium") return "medium";
+  if (val === "hard") return "hard";
+  return null;
 }
 
 function normalizeQuestionType(raw: string): McqQuestionType | null {
@@ -247,6 +284,8 @@ export function parseMcqWorkbook(buffer: ArrayBuffer): McqParseResult {
     const optionB = pickField(rowObj, ["option_b", "optionb", "b"]);
     const optionC = pickField(rowObj, ["option_c", "optionc", "c"]);
     const optionD = pickField(rowObj, ["option_d", "optiond", "d"]);
+    const optionE = pickField(rowObj, ["option_e", "optione", "e"]);
+    const optionF = pickField(rowObj, ["option_f", "optionf", "f"]);
     const correctRaw = pickField(rowObj, [
       "correct_option",
       "correct_options",
@@ -256,8 +295,15 @@ export function parseMcqWorkbook(buffer: ArrayBuffer): McqParseResult {
       "correct_answer",
     ]);
     const typeRaw = pickField(rowObj, ["question_type", "type", "mcq_type"]);
+    const difficultyRaw = pickField(rowObj, [
+      "difficulty_level",
+      "difficultylevel",
+      "difficulty",
+      "level",
+    ]);
     const correctOptions = normalizeCorrectOptions(correctRaw);
     const explicitType = typeRaw ? normalizeQuestionType(typeRaw) : null;
+    const difficulty = normalizeDifficultyInput(difficultyRaw);
 
     const rowNum = i + 1;
     const missing: string[] = [];
@@ -266,8 +312,18 @@ export function parseMcqWorkbook(buffer: ArrayBuffer): McqParseResult {
     if (!optionB) missing.push("option_b");
     if (!optionC) missing.push("option_c");
     if (!optionD) missing.push("option_d");
+    if (!difficulty) {
+      missing.push("difficulty_level (must be easy, medium, or hard)");
+    }
     if (!correctOptions || correctOptions.length === 0) {
-      missing.push("correct_option (use A-D, or comma-separated like A,C)");
+      missing.push("correct_option (use A-F, or comma-separated like A,C)");
+    } else {
+      if (correctOptions.includes("E") && !optionE) {
+        missing.push("correct_option references E but option_e is empty");
+      }
+      if (correctOptions.includes("F") && !optionF) {
+        missing.push("correct_option references F but option_f is empty");
+      }
     }
     if (typeRaw && !explicitType) {
       missing.push("question_type (must be single or multi)");
@@ -287,7 +343,12 @@ export function parseMcqWorkbook(buffer: ArrayBuffer): McqParseResult {
       missing.push("multi question must have at least 2 correct options");
     }
 
-    if (missing.length > 0 || !correctOptions || correctOptions.length === 0) {
+    if (
+      missing.length > 0 ||
+      !difficulty ||
+      !correctOptions ||
+      correctOptions.length === 0
+    ) {
       errors.push({
         row: rowNum,
         message: `Invalid or missing: ${missing.join(", ")}`,
@@ -304,6 +365,9 @@ export function parseMcqWorkbook(buffer: ArrayBuffer): McqParseResult {
       optionB,
       optionC,
       optionD,
+      optionE: optionE || null,
+      optionF: optionF || null,
+      difficulty,
       questionType,
       correctOption: correctOptions[0],
       correctOptions,
@@ -319,20 +383,26 @@ const MCQ_WORKBOOK_HEADERS = [
   "option_b",
   "option_c",
   "option_d",
+  "option_e",
+  "option_f",
   "correct_option",
   "question_type",
+  "difficulty_level",
 ];
 
 function writeMcqQuestionsWorkbook(rows: unknown[][], fileName: string) {
   const ws = XLSX.utils.aoa_to_sheet([MCQ_WORKBOOK_HEADERS, ...rows]);
   ws["!cols"] = [
     { wch: 55 },
-    { wch: 20 },
-    { wch: 20 },
-    { wch: 20 },
-    { wch: 20 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
     { wch: 16 },
     { wch: 15 },
+    { wch: 16 },
   ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "MCQ Questions");
@@ -347,8 +417,11 @@ export function downloadMcqSampleTemplate() {
       "O(n^2)",
       "O(n log n)",
       "O(log n)",
+      "",
+      "",
       "B",
       "single",
+      "easy",
     ],
     [
       "What is the output of the following Python snippet?\n```python\nstack = [10, 20, 30]\nstack.pop()\nstack.append(40)\nprint(stack[-1])\n```",
@@ -356,8 +429,11 @@ export function downloadMcqSampleTemplate() {
       "40",
       "30",
       "IndexError",
+      "None",
+      "",
       "B",
       "single",
+      "medium",
     ],
     [
       "Which traversal of a Binary Search Tree produces nodes in sorted order?",
@@ -365,8 +441,11 @@ export function downloadMcqSampleTemplate() {
       "Preorder",
       "Postorder",
       "Level order",
+      "",
+      "",
       "A",
       "single",
+      "easy",
     ],
     [
       "Which of the following sorting algorithms are comparison-based and stable? (Select all that apply)",
@@ -374,8 +453,11 @@ export function downloadMcqSampleTemplate() {
       "Quick Sort",
       "Insertion Sort",
       "Heap Sort",
-      "A,C",
+      "Timsort",
+      "Selection Sort",
+      "A,C,E",
       "multi",
+      "hard",
     ],
     [
       "Which of the following data structures provide O(1) average lookup or amortized insert? (Select all that apply)",
@@ -383,8 +465,11 @@ export function downloadMcqSampleTemplate() {
       "Hash Table",
       "Linked List",
       "Dynamic Array (append)",
+      "AVL Tree",
+      "",
       "B,D",
       "multi",
+      "medium",
     ],
   ];
 
@@ -402,6 +487,9 @@ export function downloadMcqQuestionBankExcel({
     optionB: string;
     optionC: string;
     optionD: string;
+    optionE?: string | null;
+    optionF?: string | null;
+    difficulty?: McqDifficulty | string;
     questionType?: string;
     correctOption: McqOptionKey | string;
     correctOptions?: Array<McqOptionKey | string>;
@@ -418,8 +506,11 @@ export function downloadMcqQuestionBankExcel({
       q.optionB,
       q.optionC,
       q.optionD,
+      q.optionE ?? "",
+      q.optionF ?? "",
       correct,
       q.questionType ?? "single",
+      resolveMcqDifficulty(q.difficulty),
     ];
   });
 
@@ -450,33 +541,106 @@ export function validateMcqPoolSplit(
   questions: Array<{
     questionType?: string | null;
     correctOptions?: McqOptionKey[] | null;
+    difficulty?: string | null;
   }>,
   questionCount: number,
+  strategyType: McqStrategyType = "random_n",
+  strategyConfig?: McqStrategyConfig | null,
 ): {
   valid: boolean;
   singleCount: number;
   multiCount: number;
   singleTarget: number;
   multiTarget: number;
+  easyCount: number;
+  mediumCount: number;
+  hardCount: number;
   error?: string;
 } {
   let singleCount = 0;
   let multiCount = 0;
+  let easyCount = 0;
+  let mediumCount = 0;
+  let hardCount = 0;
+
   for (const q of questions) {
     if (resolveQuestionType(q) === "multi") multiCount += 1;
     else singleCount += 1;
+
+    const diff = resolveMcqDifficulty(q.difficulty);
+    if (diff === "easy") easyCount += 1;
+    else if (diff === "hard") hardCount += 1;
+    else mediumCount += 1;
   }
 
-  const { singleTarget, multiTarget } = computeMcqSplitTargets(questionCount);
-  if (singleCount < singleTarget || multiCount < multiTarget) {
+  const easyTarget = Math.max(0, Math.floor(strategyConfig?.easy ?? 0));
+  const mediumTarget = Math.max(0, Math.floor(strategyConfig?.medium ?? 0));
+  const hardTarget = Math.max(0, Math.floor(strategyConfig?.hard ?? 0));
+
+  const requiredTotal =
+    strategyType === "difficulty_mix"
+      ? easyTarget + mediumTarget + hardTarget
+      : Math.max(1, Math.floor(questionCount));
+
+  const { singleTarget, multiTarget } = computeMcqSplitTargets(
+    Math.max(1, requiredTotal),
+  );
+
+  if (requiredTotal < 1) {
     return {
       valid: false,
       singleCount,
       multiCount,
       singleTarget,
       multiTarget,
-      error: `60/40 split requires at least ${singleTarget} single-correct and ${multiTarget} multi-correct questions (uploaded: ${singleCount} single, ${multiCount} multi).`,
+      easyCount,
+      mediumCount,
+      hardCount,
+      error:
+        strategyType === "difficulty_mix"
+          ? "Total Easy + Medium + Hard question count must be at least 1."
+          : "Number of questions must be at least 1.",
     };
+  }
+
+  if (questions.length < requiredTotal) {
+    return {
+      valid: false,
+      singleCount,
+      multiCount,
+      singleTarget,
+      multiTarget,
+      easyCount,
+      mediumCount,
+      hardCount,
+      error: `Uploaded pool (${questions.length}) must have at least ${requiredTotal} questions.`,
+    };
+  }
+
+  if (strategyType === "difficulty_mix") {
+    const shortages: string[] = [];
+    if (easyCount < easyTarget) {
+      shortages.push(`Easy: need ${easyTarget}, uploaded ${easyCount}`);
+    }
+    if (mediumCount < mediumTarget) {
+      shortages.push(`Medium: need ${mediumTarget}, uploaded ${mediumCount}`);
+    }
+    if (hardCount < hardTarget) {
+      shortages.push(`Hard: need ${hardTarget}, uploaded ${hardCount}`);
+    }
+    if (shortages.length > 0) {
+      return {
+        valid: false,
+        singleCount,
+        multiCount,
+        singleTarget,
+        multiTarget,
+        easyCount,
+        mediumCount,
+        hardCount,
+        error: `Not enough questions by difficulty (${shortages.join("; ")}).`,
+      };
+    }
   }
 
   return {
@@ -485,6 +649,9 @@ export function validateMcqPoolSplit(
     multiCount,
     singleTarget,
     multiTarget,
+    easyCount,
+    mediumCount,
+    hardCount,
   };
 }
 
@@ -499,6 +666,16 @@ export function normalizeMcqSelectedOptions(
         ? [selectedOption]
         : [];
   return sortMcqOptions(raw);
+}
+
+export function stripMcqMultiSelectHint(questionText: string): string {
+  return questionText
+    .replace(
+      /\s*\((?:select|choose|pick|mark)\s+(?:all|more\s+than\s+one|multiple)(?:\s+[^)]*)?\)\.?/gi,
+      "",
+    )
+    .replace(/[ \t]+\n/g, "\n")
+    .trim();
 }
 
 export function resolveCorrectOptions(q: {
@@ -570,24 +747,23 @@ function shuffleArray<T>(items: T[]): T[] {
   return arr;
 }
 
-export function buildAssignedMcqSlots(
-  questions: Array<{
+function pickPreferredTypeMix<
+  T extends {
     id: string;
-    questionOrder: number;
     questionType?: string | null;
     correctOptions?: McqOptionKey[] | null;
-  }>,
-  questionCount: number,
-  shuffleMode: McqShuffleMode,
-): McqAssignedQuestionSlot[] {
-  const sorted = [...questions].sort(
-    (a, b) => a.questionOrder - b.questionOrder,
-  );
-  const targetCount = Math.min(Math.max(1, questionCount), sorted.length);
-  const { singleTarget, multiTarget } = computeMcqSplitTargets(targetCount);
+  },
+>(candidates: T[], targetCount: number): T[] {
+  if (targetCount <= 0 || candidates.length === 0) return [];
+  const safeTarget = Math.min(targetCount, candidates.length);
+  const { singleTarget, multiTarget } = computeMcqSplitTargets(safeTarget);
 
-  const singlePool = sorted.filter((q) => resolveQuestionType(q) === "single");
-  const multiPool = sorted.filter((q) => resolveQuestionType(q) === "multi");
+  const singlePool = candidates.filter(
+    (q) => resolveQuestionType(q) === "single",
+  );
+  const multiPool = candidates.filter(
+    (q) => resolveQuestionType(q) === "multi",
+  );
 
   const pickedSingle = shuffleArray(singlePool).slice(
     0,
@@ -604,10 +780,59 @@ export function buildAssignedMcqSlots(
   ]);
   const sampled = [...pickedSingle, ...pickedMulti];
 
-  // Safety backfill if a legacy question bank doesn't have enough of one type
-  if (sampled.length < targetCount) {
-    const remaining = shuffleArray(sorted.filter((q) => !pickedIds.has(q.id)));
-    sampled.push(...remaining.slice(0, targetCount - sampled.length));
+  if (sampled.length < safeTarget) {
+    const remaining = shuffleArray(
+      candidates.filter((q) => !pickedIds.has(q.id)),
+    );
+    sampled.push(...remaining.slice(0, safeTarget - sampled.length));
+  }
+
+  return sampled;
+}
+
+export function buildAssignedMcqSlots(
+  questions: Array<{
+    id: string;
+    questionOrder: number;
+    questionType?: string | null;
+    correctOptions?: McqOptionKey[] | null;
+    difficulty?: string | null;
+    optionE?: string | null;
+    optionF?: string | null;
+  }>,
+  questionCount: number,
+  shuffleMode: McqShuffleMode,
+  strategyType: McqStrategyType = "random_n",
+  strategyConfig?: McqStrategyConfig | null,
+): McqAssignedQuestionSlot[] {
+  const sorted = [...questions].sort(
+    (a, b) => a.questionOrder - b.questionOrder,
+  );
+
+  let sampled: typeof sorted = [];
+  if (strategyType === "difficulty_mix" && strategyConfig) {
+    const easyTarget = Math.max(0, Math.floor(strategyConfig.easy ?? 0));
+    const mediumTarget = Math.max(0, Math.floor(strategyConfig.medium ?? 0));
+    const hardTarget = Math.max(0, Math.floor(strategyConfig.hard ?? 0));
+
+    const easyPool = sorted.filter(
+      (q) => resolveMcqDifficulty(q.difficulty) === "easy",
+    );
+    const mediumPool = sorted.filter(
+      (q) => resolveMcqDifficulty(q.difficulty) === "medium",
+    );
+    const hardPool = sorted.filter(
+      (q) => resolveMcqDifficulty(q.difficulty) === "hard",
+    );
+
+    sampled = [
+      ...pickPreferredTypeMix(easyPool, easyTarget),
+      ...pickPreferredTypeMix(mediumPool, mediumTarget),
+      ...pickPreferredTypeMix(hardPool, hardTarget),
+    ];
+  } else {
+    const targetCount = Math.min(Math.max(1, questionCount), sorted.length);
+    sampled = pickPreferredTypeMix(sorted, targetCount);
   }
 
   const shouldShuffleQuestions =
@@ -619,12 +844,15 @@ export function buildAssignedMcqSlots(
     ? shuffleArray(sampled)
     : sampled.sort((a, b) => a.questionOrder - b.questionOrder);
 
-  return orderedQuestions.map((q) => ({
-    questionId: q.id,
-    optionOrder: shouldShuffleOptions
-      ? shuffleArray(VALID_OPTIONS)
-      : [...VALID_OPTIONS],
-  }));
+  return orderedQuestions.map((q) => {
+    const presentOptions = getPresentMcqOptionKeys(q);
+    return {
+      questionId: q.id,
+      optionOrder: shouldShuffleOptions
+        ? shuffleArray(presentOptions)
+        : presentOptions,
+    };
+  });
 }
 
 export function deriveMcqExamStatus(

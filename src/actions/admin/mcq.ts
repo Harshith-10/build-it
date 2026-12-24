@@ -12,6 +12,8 @@ import {
   mcqExams,
   mcqMalpracticeEvents,
   mcqQuestions,
+  type McqStrategyConfig,
+  type McqStrategyType,
 } from "@/db/schema/mcq";
 import {
   getUserDepartment,
@@ -23,6 +25,7 @@ import {
   type McqQuestionInput,
   type McqShuffleMode,
   resolveCorrectOptions,
+  resolveMcqDifficulty,
   resolveQuestionType,
   validateMcqPoolSplit,
 } from "@/lib/mcq";
@@ -42,6 +45,8 @@ export type UpsertMcqExamInput = {
   endTime: string;
   durationMinutes?: number;
   timePerQuestionMinutes: number;
+  strategyType?: McqStrategyType;
+  strategyConfig?: McqStrategyConfig | null;
   questionCount: number;
   marksPerQuestion: number;
   shuffleMode: McqShuffleMode;
@@ -217,6 +222,8 @@ export async function getMcqExams({
       endTime: effectiveEnd,
       durationMinutes: row.durationMinutes,
       timePerQuestionMinutes: row.timePerQuestionMinutes,
+      strategyType: row.strategyType,
+      strategyConfig: row.strategyConfig,
       questionCount: row.questionCount,
       marksPerQuestion: row.marksPerQuestion,
       totalMarks: Number((row.questionCount * row.marksPerQuestion).toFixed(2)),
@@ -329,6 +336,9 @@ export async function getMcqExamById(examId: string) {
       optionB: q.optionB,
       optionC: q.optionC,
       optionD: q.optionD,
+      optionE: q.optionE,
+      optionF: q.optionF,
+      difficulty: resolveMcqDifficulty(q.difficulty),
       questionType: resolveQuestionType({
         questionType: q.questionType,
         correctOptions,
@@ -393,6 +403,8 @@ export async function getMcqExamById(examId: string) {
     endTime: exam.endTime,
     durationMinutes: exam.durationMinutes,
     timePerQuestionMinutes: exam.timePerQuestionMinutes,
+    strategyType: exam.strategyType,
+    strategyConfig: exam.strategyConfig,
     questionCount: exam.questionCount,
     marksPerQuestion: exam.marksPerQuestion,
     totalMarks: Number((exam.questionCount * exam.marksPerQuestion).toFixed(2)),
@@ -423,6 +435,9 @@ function buildMcqQuestionRows(
       optionB: q.optionB,
       optionC: q.optionC,
       optionD: q.optionD,
+      optionE: q.optionE?.trim() || null,
+      optionF: q.optionF?.trim() || null,
+      difficulty: resolveMcqDifficulty(q.difficulty),
       questionType: resolveQuestionType({
         questionType: q.questionType,
         correctOptions,
@@ -450,6 +465,12 @@ function validateQuestionRowsInput(questions: McqQuestionInput[]): string | null
       correctOptions.length === 0
     ) {
       return `Question #${idx + 1} is missing required fields or correct options.`;
+    }
+    if (correctOptions.includes("E") && !q.optionE?.trim()) {
+      return `Question #${idx + 1} selects E as correct, but option E is empty.`;
+    }
+    if (correctOptions.includes("F") && !q.optionF?.trim()) {
+      return `Question #${idx + 1} selects F as correct, but option F is empty.`;
     }
   }
 
@@ -508,15 +529,36 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
       error: "Time per question must be greater than 0 minutes.",
     };
   }
-  if (input.questionCount < 1) {
+  const strategyType: McqStrategyType =
+    input.strategyType === "difficulty_mix" ? "difficulty_mix" : "random_n";
+  const easyCount = Math.max(0, Math.floor(input.strategyConfig?.easy ?? 0));
+  const mediumCount = Math.max(
+    0,
+    Math.floor(input.strategyConfig?.medium ?? 0),
+  );
+  const hardCount = Math.max(0, Math.floor(input.strategyConfig?.hard ?? 0));
+  const effectiveQuestionCount =
+    strategyType === "difficulty_mix"
+      ? easyCount + mediumCount + hardCount
+      : Math.max(0, Math.floor(input.questionCount));
+
+  if (effectiveQuestionCount < 1) {
     return {
       success: false,
-      error: "Number of questions must be at least 1.",
+      error:
+        strategyType === "difficulty_mix"
+          ? "Total Easy + Medium + Hard questions must be at least 1."
+          : "Number of questions must be at least 1.",
     };
   }
+  const normalizedStrategyConfig: McqStrategyConfig =
+    strategyType === "difficulty_mix"
+      ? { easy: easyCount, medium: mediumCount, hard: hardCount }
+      : { count: effectiveQuestionCount };
+
   const durationMinutes = Math.max(
     1,
-    Math.ceil(input.questionCount * timePerQuestionMinutes),
+    Math.ceil(effectiveQuestionCount * timePerQuestionMinutes),
   );
   if (input.marksPerQuestion <= 0) {
     return {
@@ -560,6 +602,7 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
         ),
         columns: {
           id: true,
+          difficulty: true,
           questionType: true,
           correctOptions: true,
         },
@@ -579,10 +622,10 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
         };
       }
 
-      if (input.questionCount > effectivePoolSize) {
+      if (effectiveQuestionCount > effectivePoolSize) {
         return {
           success: false,
-          error: `Selected question count (${input.questionCount}) cannot exceed uploaded pool size (${effectivePoolSize}).`,
+          error: `Selected question count (${effectiveQuestionCount}) cannot exceed uploaded pool size (${effectivePoolSize}).`,
         };
       }
 
@@ -592,7 +635,9 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
           : existingQuestions;
       const splitCheck = validateMcqPoolSplit(
         poolForValidation,
-        input.questionCount,
+        effectiveQuestionCount,
+        strategyType,
+        normalizedStrategyConfig,
       );
       if (!splitCheck.valid) {
         return {
@@ -634,7 +679,9 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
             endTime,
             durationMinutes,
             timePerQuestionMinutes,
-            questionCount: input.questionCount,
+            strategyType,
+            strategyConfig: normalizedStrategyConfig,
+            questionCount: effectiveQuestionCount,
             marksPerQuestion: input.marksPerQuestion,
             shuffleMode: input.shuffleMode,
           })
@@ -695,16 +742,18 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
         error: "Please upload a CSV or XLSX question bank.",
       };
     }
-    if (input.questionCount > input.questions.length) {
+    if (effectiveQuestionCount > input.questions.length) {
       return {
         success: false,
-        error: `Selected question count (${input.questionCount}) cannot exceed uploaded pool size (${input.questions.length}).`,
+        error: `Selected question count (${effectiveQuestionCount}) cannot exceed uploaded pool size (${input.questions.length}).`,
       };
     }
 
     const splitCheck = validateMcqPoolSplit(
       input.questions,
-      input.questionCount,
+      effectiveQuestionCount,
+      strategyType,
+      normalizedStrategyConfig,
     );
     if (!splitCheck.valid) {
       return {
@@ -726,7 +775,9 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
           endTime,
           durationMinutes,
           timePerQuestionMinutes,
-          questionCount: input.questionCount,
+          strategyType,
+          strategyConfig: normalizedStrategyConfig,
+          questionCount: effectiveQuestionCount,
           marksPerQuestion: input.marksPerQuestion,
           shuffleMode: input.shuffleMode,
         })
@@ -797,7 +848,12 @@ export async function updateMcqQuestionBank({
   try {
     const exam = await db.query.mcqExams.findFirst({
       where: eq(mcqExams.id, examId),
-      columns: { id: true, questionCount: true },
+      columns: {
+        id: true,
+        questionCount: true,
+        strategyType: true,
+        strategyConfig: true,
+      },
     });
 
     if (!exam) {
@@ -852,7 +908,12 @@ export async function updateMcqQuestionBank({
       };
     }
 
-    const splitCheck = validateMcqPoolSplit(questions, exam.questionCount);
+    const splitCheck = validateMcqPoolSplit(
+      questions,
+      exam.questionCount,
+      exam.strategyType,
+      exam.strategyConfig,
+    );
     if (!splitCheck.valid) {
       return {
         success: false,
@@ -942,7 +1003,12 @@ export async function saveMcqSectionScheduleAndQb({
 
     const exam = await db.query.mcqExams.findFirst({
       where: eq(mcqExams.id, examId),
-      columns: { id: true, questionCount: true },
+      columns: {
+        id: true,
+        questionCount: true,
+        strategyType: true,
+        strategyConfig: true,
+      },
     });
     if (!exam) {
       return { success: false, error: "MCQ Exam not found." };
@@ -964,7 +1030,12 @@ export async function saveMcqSectionScheduleAndQb({
       };
     }
 
-    const splitCheck = validateMcqPoolSplit(questions, exam.questionCount);
+    const splitCheck = validateMcqPoolSplit(
+      questions,
+      exam.questionCount,
+      exam.strategyType,
+      exam.strategyConfig,
+    );
     if (!splitCheck.valid) {
       return { success: false, error: splitCheck.error };
     }

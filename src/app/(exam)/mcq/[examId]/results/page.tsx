@@ -23,10 +23,11 @@ import {
   resolveCorrectOptions,
   resolveQuestionType,
   scoreMcqQuestion,
+  stripMcqMultiSelectHint,
 } from "@/lib/mcq";
 import { cn } from "@/lib/utils";
 
-const DISPLAY_LABELS = ["A", "B", "C", "D"] as const;
+const DISPLAY_LABELS = ["A", "B", "C", "D", "E", "F"] as const;
 
 export default async function McqResultsPage({
   params,
@@ -263,7 +264,12 @@ export default async function McqResultsPage({
                 B: q.optionB,
                 C: q.optionC,
                 D: q.optionD,
+                E: q.optionE ?? "",
+                F: q.optionF ?? "",
               };
+              const visibleOptionKeys = slot.optionOrder.filter(
+                (canonicalKey) => optionTexts[canonicalKey].trim().length > 0,
+              );
 
               return (
                 <Card key={q.id}>
@@ -296,9 +302,15 @@ export default async function McqResultsPage({
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-3">
-                    <McqMarkdown content={q.questionText} />
+                    <McqMarkdown
+                      content={
+                        qType === "multi"
+                          ? stripMcqMultiSelectHint(q.questionText)
+                          : q.questionText
+                      }
+                    />
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                      {slot.optionOrder.map((canonicalKey, optIdx) => {
+                      {visibleOptionKeys.map((canonicalKey, optIdx) => {
                         const isThisCorrect =
                           correctOptions.includes(canonicalKey);
                         const isThisSelected =

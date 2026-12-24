@@ -39,8 +39,8 @@ export default async function StudentMcqPage() {
       statusPriority[a.computedStatus] - statusPriority[b.computedStatus];
     if (pDiff !== 0) return pDiff;
     return (
-      new Date(a.effectiveStart).getTime() -
-      new Date(b.effectiveStart).getTime()
+      new Date(b.effectiveStart).getTime() -
+      new Date(a.effectiveStart).getTime()
     );
   });
 

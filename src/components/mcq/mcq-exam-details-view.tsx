@@ -18,6 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import type { McqStrategyConfig, McqStrategyType } from "@/db/schema/mcq";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
 import { formatMcqShuffleMode } from "@/lib/mcq";
 import { McqScheduleSectionDialog } from "./mcq-schedule-section-dialog";
@@ -48,6 +49,8 @@ export function McqExamDetailsView({
     endTime: Date | string;
     durationMinutes: number;
     timePerQuestionMinutes?: number | null;
+    strategyType?: McqStrategyType;
+    strategyConfig?: McqStrategyConfig | null;
     questionCount: number;
     marksPerQuestion: number;
     totalMarks: number;
@@ -64,6 +67,9 @@ export function McqExamDetailsView({
       optionB: string;
       optionC: string;
       optionD: string;
+      optionE?: string | null;
+      optionF?: string | null;
+      difficulty?: string;
       questionType?: string;
       correctOption: string;
       correctOptions?: string[];
@@ -85,6 +91,9 @@ export function McqExamDetailsView({
         optionB: string;
         optionC: string;
         optionD: string;
+        optionE?: string | null;
+        optionF?: string | null;
+        difficulty?: string;
         questionType?: string;
         correctOption: string;
         correctOptions?: string[];
@@ -133,6 +142,8 @@ export function McqExamDetailsView({
                 examId={exam.id}
                 examTitle={exam.title}
                 questionCount={exam.questionCount}
+                strategyType={exam.strategyType}
+                strategyConfig={exam.strategyConfig}
                 sections={scheduleSections}
               />
             )}
@@ -177,7 +188,9 @@ export function McqExamDetailsView({
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Selection</span>
               <Badge variant="outline">
-                Random {exam.questionCount} of {exam.poolSize}
+                {exam.strategyType === "difficulty_mix" && exam.strategyConfig
+                  ? `Difficulty (${exam.strategyConfig.easy ?? 0}E/${exam.strategyConfig.medium ?? 0}M/${exam.strategyConfig.hard ?? 0}H) of ${exam.poolSize}`
+                  : `Random ${exam.questionCount} of ${exam.poolSize}`}
               </Badge>
             </div>
             <div className="flex items-center justify-between">
@@ -283,6 +296,9 @@ export function McqExamDetailsView({
                     <TableHead className="w-12">#</TableHead>
                     <TableHead>Question</TableHead>
                     <TableHead>Options</TableHead>
+                    <TableHead className="w-24 text-center">
+                      Difficulty
+                    </TableHead>
                     <TableHead className="w-20 text-center">Type</TableHead>
                     <TableHead className="w-28 text-center">Answer</TableHead>
                   </TableRow>
@@ -301,6 +317,16 @@ export function McqExamDetailsView({
                         <div>B: {q.optionB}</div>
                         <div>C: {q.optionC}</div>
                         <div>D: {q.optionD}</div>
+                        {q.optionE?.trim() && <div>E: {q.optionE}</div>}
+                        {q.optionF?.trim() && <div>F: {q.optionF}</div>}
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] capitalize"
+                        >
+                          {q.difficulty ?? "medium"}
+                        </Badge>
                       </TableCell>
                       <TableCell className="text-center">
                         <Badge

@@ -42,6 +42,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import type { McqStrategyConfig, McqStrategyType } from "@/db/schema/mcq";
 import {
   downloadMcqQuestionBankExcel,
   downloadMcqSampleTemplate,
@@ -57,6 +58,9 @@ export type FacultyMcqSectionQuestion = {
   optionB: string;
   optionC: string;
   optionD: string;
+  optionE?: string | null;
+  optionF?: string | null;
+  difficulty?: string;
   questionType?: string;
   correctOption: string;
   correctOptions?: string[];
@@ -76,11 +80,15 @@ export function McqScheduleSectionDialog({
   examId,
   examTitle,
   questionCount,
+  strategyType = "random_n",
+  strategyConfig,
   sections,
 }: {
   examId: string;
   examTitle: string;
   questionCount: number;
+  strategyType?: McqStrategyType;
+  strategyConfig?: McqStrategyConfig | null;
   sections: FacultyMcqSectionOption[];
 }) {
   const router = useRouter();
@@ -170,7 +178,12 @@ export function McqScheduleSectionDialog({
   };
 
   const hasNewQuestions = uploadedQuestions.length > 0;
-  const poolSplit = validateMcqPoolSplit(uploadedQuestions, questionCount);
+  const poolSplit = validateMcqPoolSplit(
+    uploadedQuestions,
+    questionCount,
+    strategyType,
+    strategyConfig,
+  );
   const exceedsRequiredCount =
     hasNewQuestions && questionCount > uploadedQuestions.length;
   const hasInvalidUpload =
@@ -204,7 +217,7 @@ export function McqScheduleSectionDialog({
       if (!poolSplit.valid) {
         toast.error(
           poolSplit.error ||
-            "Question bank does not satisfy the 60% single / 40% multi split.",
+            "Question bank does not match required strategy counts.",
         );
         return;
       }
@@ -391,8 +404,9 @@ export function McqScheduleSectionDialog({
                       : `Click or drag & drop .xlsx or .csv for ${selectedSection?.groupName}`}
                   </div>
                   <div className="text-[11px] text-muted-foreground">
-                    Single-correct (e.g. B) &amp; Multi-correct (e.g. A,C) — 60%
-                    single / 40% multi split (min {questionCount} questions)
+                    {strategyType === "difficulty_mix" && strategyConfig
+                      ? `Required difficulty_level (easy: ${strategyConfig.easy ?? 0}, medium: ${strategyConfig.medium ?? 0}, hard: ${strategyConfig.hard ?? 0}); options A–D required, E & F optional`
+                      : `Required: difficulty_level (easy/medium/hard), options A–D (E & F optional); min ${questionCount} questions`}
                   </div>
                 </div>
               </button>
@@ -422,7 +436,9 @@ export function McqScheduleSectionDialog({
                       <span>
                         {uploadedFileName}: {uploadedQuestions.length} valid
                         questions ready ({poolSplit.singleCount} single,{" "}
-                        {poolSplit.multiCount} multi)
+                        {poolSplit.multiCount} multi · Easy:{" "}
+                        {poolSplit.easyCount}, Medium: {poolSplit.mediumCount},
+                        Hard: {poolSplit.hardCount})
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -467,7 +483,10 @@ export function McqScheduleSectionDialog({
                         <TableRow>
                           <TableHead className="w-10">#</TableHead>
                           <TableHead>Question</TableHead>
-                          <TableHead>Options (A–D)</TableHead>
+                          <TableHead>Options</TableHead>
+                          <TableHead className="w-24 text-center">
+                            Difficulty
+                          </TableHead>
                           <TableHead className="w-20 text-center">
                             Type
                           </TableHead>
@@ -504,6 +523,26 @@ export function McqScheduleSectionDialog({
                                 <span className="font-semibold">D:</span>{" "}
                                 {q.optionD}
                               </div>
+                              {q.optionE?.trim() && (
+                                <div>
+                                  <span className="font-semibold">E:</span>{" "}
+                                  {q.optionE}
+                                </div>
+                              )}
+                              {q.optionF?.trim() && (
+                                <div>
+                                  <span className="font-semibold">F:</span>{" "}
+                                  {q.optionF}
+                                </div>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-center">
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] capitalize"
+                              >
+                                {q.difficulty}
+                              </Badge>
                             </TableCell>
                             <TableCell className="text-center">
                               <Badge

@@ -22,7 +22,14 @@ export const mcqShuffleModeEnum = pgEnum("mcq_shuffle_mode", [
   "none",
 ]);
 
-export const mcqOptionKeyEnum = pgEnum("mcq_option_key", ["A", "B", "C", "D"]);
+export const mcqOptionKeyEnum = pgEnum("mcq_option_key", [
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F",
+]);
 
 export const mcqAttemptStatusEnum = pgEnum("mcq_attempt_status", [
   "not_started",
@@ -30,8 +37,17 @@ export const mcqAttemptStatusEnum = pgEnum("mcq_attempt_status", [
   "completed",
 ]);
 
-export type McqOptionKey = "A" | "B" | "C" | "D";
+export type McqOptionKey = "A" | "B" | "C" | "D" | "E" | "F";
 export type McqQuestionType = "single" | "multi";
+export type McqDifficulty = "easy" | "medium" | "hard";
+export type McqStrategyType = "random_n" | "difficulty_mix";
+
+export interface McqStrategyConfig {
+  count?: number;
+  easy?: number;
+  medium?: number;
+  hard?: number;
+}
 
 export interface McqAssignedQuestionSlot {
   questionId: string;
@@ -52,6 +68,11 @@ export const mcqExams = pgTable("mcq_exams", {
   endTime: timestamp("end_time").notNull(),
   durationMinutes: integer("duration_minutes").notNull(),
   timePerQuestionMinutes: doublePrecision("time_per_question_minutes"),
+  strategyType: text("strategy_type")
+    .$type<McqStrategyType>()
+    .default("random_n")
+    .notNull(),
+  strategyConfig: jsonb("strategy_config").$type<McqStrategyConfig>(),
   questionCount: integer("question_count").notNull(),
   marksPerQuestion: doublePrecision("marks_per_question").default(1).notNull(),
   shuffleMode: mcqShuffleModeEnum("shuffle_mode").default("both").notNull(),
@@ -77,6 +98,12 @@ export const mcqQuestions = pgTable("mcq_questions", {
   optionB: text("option_b").notNull(),
   optionC: text("option_c").notNull(),
   optionD: text("option_d").notNull(),
+  optionE: text("option_e"),
+  optionF: text("option_f"),
+  difficulty: text("difficulty")
+    .$type<McqDifficulty>()
+    .default("medium")
+    .notNull(),
   questionType: text("question_type")
     .$type<McqQuestionType>()
     .default("single")

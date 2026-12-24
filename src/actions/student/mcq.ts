@@ -253,6 +253,9 @@ export async function initializeMcqAttempt(examId: string): Promise<{
           questionOrder: true,
           questionType: true,
           correctOptions: true,
+          difficulty: true,
+          optionE: true,
+          optionF: true,
         },
       })
     : [];
@@ -270,6 +273,9 @@ export async function initializeMcqAttempt(examId: string): Promise<{
             questionOrder: true,
             questionType: true,
             correctOptions: true,
+            difficulty: true,
+            optionE: true,
+            optionF: true,
           },
         });
 
@@ -284,6 +290,8 @@ export async function initializeMcqAttempt(examId: string): Promise<{
     pool,
     exam.questionCount,
     exam.shuffleMode as McqShuffleMode,
+    exam.strategyType,
+    exam.strategyConfig,
   );
 
   const [created] = await db

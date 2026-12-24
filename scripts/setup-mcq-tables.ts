@@ -14,10 +14,17 @@ async function main() {
 
   await db.execute(sql`
     DO $$ BEGIN
-      CREATE TYPE "public"."mcq_option_key" AS ENUM('A', 'B', 'C', 'D');
+      CREATE TYPE "public"."mcq_option_key" AS ENUM('A', 'B', 'C', 'D', 'E', 'F');
     EXCEPTION WHEN duplicate_object THEN null;
     END $$;
   `);
+
+  await db.execute(
+    sql`ALTER TYPE "public"."mcq_option_key" ADD VALUE IF NOT EXISTS 'E';`,
+  );
+  await db.execute(
+    sql`ALTER TYPE "public"."mcq_option_key" ADD VALUE IF NOT EXISTS 'F';`,
+  );
 
   await db.execute(sql`
     DO $$ BEGIN
@@ -37,6 +44,8 @@ async function main() {
       "end_time" timestamp NOT NULL,
       "duration_minutes" integer NOT NULL,
       "time_per_question_minutes" double precision,
+      "strategy_type" text DEFAULT 'random_n' NOT NULL,
+      "strategy_config" jsonb,
       "question_count" integer NOT NULL,
       "marks_per_question" double precision DEFAULT 1 NOT NULL,
       "shuffle_mode" "mcq_shuffle_mode" DEFAULT 'both' NOT NULL,
@@ -57,6 +66,9 @@ async function main() {
       "option_b" text NOT NULL,
       "option_c" text NOT NULL,
       "option_d" text NOT NULL,
+      "option_e" text,
+      "option_f" text,
+      "difficulty" text DEFAULT 'medium' NOT NULL,
       "question_type" text DEFAULT 'single' NOT NULL,
       "correct_option" "mcq_option_key" NOT NULL,
       "correct_options" jsonb DEFAULT '[]'::jsonb NOT NULL,
@@ -142,7 +154,9 @@ async function main() {
 
   await db.execute(sql`
     ALTER TABLE "mcq_exams"
-      ADD COLUMN IF NOT EXISTS "time_per_question_minutes" double precision;
+      ADD COLUMN IF NOT EXISTS "time_per_question_minutes" double precision,
+      ADD COLUMN IF NOT EXISTS "strategy_type" text DEFAULT 'random_n' NOT NULL,
+      ADD COLUMN IF NOT EXISTS "strategy_config" jsonb;
   `);
 
   await db.execute(sql`
@@ -153,6 +167,9 @@ async function main() {
   await db.execute(sql`
     ALTER TABLE "mcq_questions"
       ADD COLUMN IF NOT EXISTS "group_id" uuid,
+      ADD COLUMN IF NOT EXISTS "option_e" text,
+      ADD COLUMN IF NOT EXISTS "option_f" text,
+      ADD COLUMN IF NOT EXISTS "difficulty" text DEFAULT 'medium' NOT NULL,
       ADD COLUMN IF NOT EXISTS "question_type" text DEFAULT 'single' NOT NULL,
       ADD COLUMN IF NOT EXISTS "correct_options" jsonb DEFAULT '[]'::jsonb NOT NULL;
   `);

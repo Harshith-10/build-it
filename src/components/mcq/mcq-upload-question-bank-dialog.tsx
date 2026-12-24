@@ -46,6 +46,9 @@ export type McqExistingQuestion = {
   optionB: string;
   optionC: string;
   optionD: string;
+  optionE?: string | null;
+  optionF?: string | null;
+  difficulty?: string;
   questionType?: string;
   correctOption: string;
   correctOptions?: string[];
