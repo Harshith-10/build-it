@@ -409,18 +409,23 @@ export async function generateMultiPartExamQuestions(
   for (const part of parts) {
     if (part.strategyType !== "fixed_set") continue;
     const allowedSet = new Set(getAllowedIdsForPart(part));
-    const requestedIds = (part.questionIds || []).filter(
-      (id) => allowedSet.has(id) && !usedQuestionIds.has(id),
-    );
+    const configuredIds = part.questionIds || [];
+    const requestedIds: string[] = [];
 
-    if (requestedIds.length === 0) {
-      throw new Error(
-        `Configuration Error: No valid fixed questions available for "${part.title}".`,
-      );
+    for (const id of configuredIds) {
+      if (allowedSet.has(id) && !usedQuestionIds.has(id)) {
+        usedQuestionIds.add(id);
+        requestedIds.push(id);
+      }
     }
 
-    for (const id of requestedIds) {
-      usedQuestionIds.add(id);
+    if (
+      requestedIds.length === 0 ||
+      requestedIds.length !== configuredIds.length
+    ) {
+      throw new Error(
+        `Configuration Error: Fixed questions for "${part.title}" are missing, removed from collections, or duplicated across parts (${requestedIds.length}/${configuredIds.length} available).`,
+      );
     }
 
     const partMarks = computePartTotalMarks(part);
