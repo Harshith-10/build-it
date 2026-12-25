@@ -107,8 +107,10 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import {
   type CodingAssessmentPart,
+  computeDifficultyMixTotalMarks,
   computeExamTotalMarksFromParts,
   getMultiPartStrategyParts,
+  roundMarks,
   validateCodingAssessmentParts,
 } from "@/lib/coding-parts";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
@@ -1512,23 +1514,113 @@ function AssessmentFormDialog({
         if (existingParts && existingParts.length > 0) {
           setCodingParts(existingParts);
         } else {
-          // Legacy single-part coding assessment fallback
-          const legacyCols =
-            (initial as any).collections?.map((c: any) => c.collectionId) ||
-            [];
-          const legacyCount = Number((initial as any).strategyConfig?.count) || 3;
-          const legacyMarks =
-            Number((initial as any).gradingConfig?.totalMarks) || 100;
-          setCodingParts([
-            {
-              id: "part-1",
-              title: "Part 1",
-              collectionIds: legacyCols,
-              strategyType: "random_n",
-              count: legacyCount,
-              totalMarks: legacyMarks,
-            },
-          ]);
+          // Legacy single-part coding assessment fallback: preserve original strategy
+          const legacyConfig = (initial as any).strategyConfig ?? {};
+          const legacyGrading = (initial as any).gradingConfig ?? {};
+          const joinedCols: string[] =
+            (initial as any).collections?.map((c: any) => c.collectionId) || [];
+          const legacyCols: string[] =
+            joinedCols.length > 0
+              ? joinedCols
+              : Array.isArray(legacyConfig.collectionIds)
+                ? legacyConfig.collectionIds.filter(
+                    (id: unknown): id is string =>
+                      typeof id === "string" && id.trim().length > 0,
+                  )
+                : [];
+          const legacyMarks = Number(legacyGrading.totalMarks) || 100;
+
+          if (initial.strategyType === "fixed_set") {
+            const legacyQuestionIds = Array.isArray(legacyConfig.questionIds)
+              ? legacyConfig.questionIds.filter(
+                  (id: unknown): id is string =>
+                    typeof id === "string" && id.trim().length > 0,
+                )
+              : [];
+            setCodingParts([
+              {
+                id: "part-1",
+                title: "Part 1",
+                collectionIds: legacyCols,
+                strategyType: "fixed_set",
+                questionIds: legacyQuestionIds,
+                totalMarks: legacyMarks,
+              },
+            ]);
+          } else if (initial.strategyType === "difficulty_mix") {
+            const easy = Math.max(0, Math.floor(Number(legacyConfig.easy) || 0));
+            const medium = Math.max(
+              0,
+              Math.floor(Number(legacyConfig.medium) || 0),
+            );
+            const hard = Math.max(0, Math.floor(Number(legacyConfig.hard) || 0));
+            const totalQuestions = easy + medium + hard;
+
+            let easyMarks = 0;
+            let mediumMarks = 0;
+            let hardMarks = 0;
+
+            if (initial.gradingStrategy === "difficulty_based") {
+              easyMarks = Math.max(
+                0,
+                Number(legacyGrading.easyWeight ?? 5) || 0,
+              );
+              mediumMarks = Math.max(
+                0,
+                Number(legacyGrading.mediumWeight ?? 10) || 0,
+              );
+              hardMarks = Math.max(
+                0,
+                Number(legacyGrading.hardWeight ?? 20) || 0,
+              );
+            } else if (initial.gradingStrategy === "lab_external") {
+              easyMarks = Math.max(0, Number(legacyGrading.easyMarks) || 0);
+              mediumMarks = Math.max(0, Number(legacyGrading.mediumMarks) || 0);
+              hardMarks = Math.max(0, Number(legacyGrading.hardMarks) || 0);
+            } else if (totalQuestions > 0) {
+              const perQuestion = roundMarks(legacyMarks / totalQuestions);
+              easyMarks = perQuestion;
+              mediumMarks = perQuestion;
+              hardMarks = perQuestion;
+            }
+
+            const computedTotal = computeDifficultyMixTotalMarks({
+              easy,
+              medium,
+              hard,
+              easyMarks,
+              mediumMarks,
+              hardMarks,
+            });
+
+            setCodingParts([
+              {
+                id: "part-1",
+                title: "Part 1",
+                collectionIds: legacyCols,
+                strategyType: "difficulty_mix",
+                easy,
+                medium,
+                hard,
+                easyMarks,
+                mediumMarks,
+                hardMarks,
+                totalMarks: computedTotal || legacyMarks,
+              },
+            ]);
+          } else {
+            const legacyCount = Number(legacyConfig.count) || 3;
+            setCodingParts([
+              {
+                id: "part-1",
+                title: "Part 1",
+                collectionIds: legacyCols,
+                strategyType: "random_n",
+                count: legacyCount,
+                totalMarks: legacyMarks,
+              },
+            ]);
+          }
         }
       }
 

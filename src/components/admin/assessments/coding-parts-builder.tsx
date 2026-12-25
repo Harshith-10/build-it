@@ -53,6 +53,28 @@ interface CodingPartsBuilderProps {
   lockReason?: string | null;
 }
 
+function getNextPartNumber(parts: CodingAssessmentPart[]): number {
+  const existingTitles = new Set(
+    parts.map((p) => p.title.trim().toLowerCase()),
+  );
+  let maxNumber = 0;
+  for (const part of parts) {
+    const match = /^part\s+(\d+)$/i.exec(part.title.trim());
+    if (match) {
+      const num = Number.parseInt(match[1], 10);
+      if (num > maxNumber) {
+        maxNumber = num;
+      }
+    }
+  }
+
+  let next = maxNumber > 0 ? maxNumber + 1 : parts.length + 1;
+  while (existingTitles.has(`part ${next}`)) {
+    next += 1;
+  }
+  return next;
+}
+
 export function createDefaultCodingPart(index: number): CodingAssessmentPart {
   return {
     id:
@@ -155,7 +177,7 @@ export function CodingPartsBuilder({
 
   const handleAddPart = () => {
     if (locked) return;
-    onChange([...parts, createDefaultCodingPart(parts.length + 1)]);
+    onChange([...parts, createDefaultCodingPart(getNextPartNumber(parts))]);
   };
 
   const handleRemovePart = (partId: string) => {

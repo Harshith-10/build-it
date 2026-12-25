@@ -321,6 +321,99 @@ export function getMultiPartStrategyParts(
   return record.parts as CodingAssessmentPart[];
 }
 
+export interface SubmissionScoreInput {
+  questionId: string;
+  testCasesPassed: number | null;
+  totalTestCases: number | null;
+  verdict: string | null;
+}
+
+export interface PartScoreBreakdown {
+  partId: string;
+  title: string;
+  score: number;
+  totalMarks: number;
+  attemptedCount: number;
+  questionCount: number;
+}
+
+export function computeQuestionScoreRatios(
+  questionIds: string[],
+  submissionRows: SubmissionScoreInput[],
+): {
+  passedQuestionIds: Set<string>;
+  questionScores: Record<string, number>;
+} {
+  const passedQuestionIds = new Set<string>();
+  const questionScores: Record<string, number> = {};
+
+  for (const qId of questionIds) {
+    const qSubmissions = submissionRows.filter((s) => s.questionId === qId);
+    const hasPassed = qSubmissions.some((s) => s.verdict === "passed");
+    if (hasPassed) {
+      passedQuestionIds.add(qId);
+      questionScores[qId] = 1;
+    } else {
+      let maxRatio = 0;
+      for (const s of qSubmissions) {
+        if (s.totalTestCases && s.totalTestCases > 0) {
+          const ratio = (s.testCasesPassed || 0) / s.totalTestCases;
+          if (ratio > maxRatio) {
+            maxRatio = ratio;
+          }
+        }
+      }
+      questionScores[qId] = maxRatio;
+    }
+  }
+
+  return { passedQuestionIds, questionScores };
+}
+
+export function calculateMultiPartScoreBreakdown(
+  assignedParts: AssignedExamPart[],
+  submissionRows: SubmissionScoreInput[],
+): PartScoreBreakdown[] {
+  const allQuestionIds = assignedParts.flatMap((p) =>
+    p.questions.map((q) => q.questionId),
+  );
+  const { passedQuestionIds, questionScores } = computeQuestionScoreRatios(
+    allQuestionIds,
+    submissionRows,
+  );
+  const attemptedSet = new Set(submissionRows.map((s) => s.questionId));
+
+  return assignedParts.map((part) => {
+    const attemptedCount = part.questions.filter((q) =>
+      attemptedSet.has(q.questionId),
+    ).length;
+
+    let partScore = 0;
+    if (part.questions.length > 0) {
+      const allPartQuestionsPassed = part.questions.every((q) =>
+        passedQuestionIds.has(q.questionId),
+      );
+      if (allPartQuestionsPassed) {
+        partScore = part.totalMarks;
+      } else {
+        for (const q of part.questions) {
+          const ratio = questionScores[q.questionId] ?? 0;
+          partScore += q.maxMarks * ratio;
+        }
+      }
+    }
+
+    return {
+      partId: part.partId,
+      title: part.title,
+      score: roundMarks(partScore),
+      totalMarks: part.totalMarks,
+      attemptedCount,
+      questionCount: part.questions.length,
+    };
+  });
+}
+
 export function calculateMultiPartScore(
   assignedParts: AssignedExamPart[],
   questionScores: Record<string, number>,
