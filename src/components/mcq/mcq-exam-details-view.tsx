@@ -56,6 +56,7 @@ export function McqExamDetailsView({
     totalMarks: number;
     poolSize: number;
     shuffleMode: string;
+    requireShieldIt?: boolean;
     attendancePosted: boolean;
     hasAttempts: boolean;
     canManage: boolean;
@@ -207,6 +208,16 @@ export function McqExamDetailsView({
               <span className="text-muted-foreground">Shuffle Mode</span>
               <Badge variant="secondary">
                 {formatMcqShuffleMode(exam.shuffleMode)}
+              </Badge>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">ShieldIt Proctoring</span>
+              <Badge
+                variant={
+                  (exam.requireShieldIt ?? true) ? "default" : "secondary"
+                }
+              >
+                {(exam.requireShieldIt ?? true) ? "Enabled" : "Disabled"}
               </Badge>
             </div>
             <div className="flex items-center justify-between">

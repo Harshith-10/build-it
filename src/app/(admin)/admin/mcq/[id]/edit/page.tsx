@@ -38,6 +38,7 @@ export default async function AdminEditMcqPage({
           questionCount: exam.questionCount,
           marksPerQuestion: exam.marksPerQuestion,
           shuffleMode: exam.shuffleMode as McqShuffleMode,
+          requireShieldIt: exam.requireShieldIt,
           hasAttempts: exam.hasAttempts,
           questions: exam.questions,
           groups: exam.groups,

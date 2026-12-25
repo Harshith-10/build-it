@@ -123,6 +123,7 @@ export default async function McqOnboardingPage({
           totalMarks: Number(
             (exam.questionCount * exam.marksPerQuestion).toFixed(2),
           ),
+          requireShieldIt: exam.requireShieldIt,
         }}
       />
     </div>

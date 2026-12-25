@@ -5,7 +5,6 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { McqMarkdown } from "@/components/mcq/mcq-markdown";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -14,6 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { LocalDateTimeText } from "@/components/ui/local-date-time-text";
+import { ReturnToDashboardButton } from "@/app/(exam)/exams/[examId]/results/return-to-dashboard-button";
 import { db } from "@/db";
 import { mcqAttempts, mcqQuestions } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
@@ -364,9 +364,10 @@ export default async function McqResultsPage({
         )}
 
         <div className="flex justify-center pt-2">
-          <Link href="/mcq">
-            <Button variant="outline">Return to MCQ Examinations</Button>
-          </Link>
+          <ReturnToDashboardButton
+            href="/mcq"
+            label="Return to MCQ Examinations"
+          />
         </div>
       </div>
     </div>

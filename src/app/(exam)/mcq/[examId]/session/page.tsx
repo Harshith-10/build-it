@@ -44,6 +44,7 @@ export default async function McqSessionPage({
           timePerQuestionMinutes: true,
           marksPerQuestion: true,
           endTime: true,
+          requireShieldIt: true,
         },
       },
     },
@@ -151,6 +152,7 @@ export default async function McqSessionPage({
       }}
       timingSnapshot={timingSnapshot}
       questions={sessionQuestions}
+      requireShieldIt={attempt.exam.requireShieldIt ?? true}
     />
   );
 }

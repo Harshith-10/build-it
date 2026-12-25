@@ -50,6 +50,7 @@ export type UpsertMcqExamInput = {
   questionCount: number;
   marksPerQuestion: number;
   shuffleMode: McqShuffleMode;
+  requireShieldIt?: boolean;
   questions?: McqQuestionInput[];
   assignments: McqGroupAssignmentInput[];
 };
@@ -232,6 +233,7 @@ export async function getMcqExams({
           ? primarySectionPool
           : defaultPoolSize,
       shuffleMode: row.shuffleMode,
+      requireShieldIt: row.requireShieldIt,
       attendancePosted,
       status: deriveMcqExamStatus(effectiveStart, effectiveEnd, now),
       createdAt: row.createdAt,
@@ -409,6 +411,7 @@ export async function getMcqExamById(examId: string) {
     marksPerQuestion: exam.marksPerQuestion,
     totalMarks: Number((exam.questionCount * exam.marksPerQuestion).toFixed(2)),
     shuffleMode: exam.shuffleMode,
+    requireShieldIt: exam.requireShieldIt,
     attendancePosted,
     createdAt: exam.createdAt,
     hasAttempts: attemptRows.length > 0,
@@ -684,6 +687,10 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
             questionCount: effectiveQuestionCount,
             marksPerQuestion: input.marksPerQuestion,
             shuffleMode: input.shuffleMode,
+            requireShieldIt:
+              input.requireShieldIt !== undefined
+                ? Boolean(input.requireShieldIt)
+                : true,
           })
           .where(eq(mcqExams.id, examId));
 
@@ -780,6 +787,10 @@ export async function upsertMcqExam(input: UpsertMcqExamInput): Promise<{
           questionCount: effectiveQuestionCount,
           marksPerQuestion: input.marksPerQuestion,
           shuffleMode: input.shuffleMode,
+          requireShieldIt:
+            input.requireShieldIt !== undefined
+              ? Boolean(input.requireShieldIt)
+              : true,
         })
         .returning({ id: mcqExams.id });
 

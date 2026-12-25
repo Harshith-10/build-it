@@ -76,6 +76,7 @@ export const mcqExams = pgTable("mcq_exams", {
   questionCount: integer("question_count").notNull(),
   marksPerQuestion: doublePrecision("marks_per_question").default(1).notNull(),
   shuffleMode: mcqShuffleModeEnum("shuffle_mode").default("both").notNull(),
+  requireShieldIt: boolean("require_shieldit").default(true).notNull(),
   attendancePosted: boolean("attendance_posted").default(false).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at")

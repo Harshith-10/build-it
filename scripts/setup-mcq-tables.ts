@@ -49,6 +49,7 @@ async function main() {
       "question_count" integer NOT NULL,
       "marks_per_question" double precision DEFAULT 1 NOT NULL,
       "shuffle_mode" "mcq_shuffle_mode" DEFAULT 'both' NOT NULL,
+      "require_shieldit" boolean DEFAULT true NOT NULL,
       "attendance_posted" boolean DEFAULT false NOT NULL,
       "created_at" timestamp DEFAULT now() NOT NULL,
       "updated_at" timestamp DEFAULT now() NOT NULL
@@ -156,7 +157,8 @@ async function main() {
     ALTER TABLE "mcq_exams"
       ADD COLUMN IF NOT EXISTS "time_per_question_minutes" double precision,
       ADD COLUMN IF NOT EXISTS "strategy_type" text DEFAULT 'random_n' NOT NULL,
-      ADD COLUMN IF NOT EXISTS "strategy_config" jsonb;
+      ADD COLUMN IF NOT EXISTS "strategy_config" jsonb,
+      ADD COLUMN IF NOT EXISTS "require_shieldit" boolean DEFAULT true NOT NULL;
   `);
 
   await db.execute(sql`

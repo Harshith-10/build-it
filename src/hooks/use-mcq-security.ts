@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { recordMcqMalpractice } from "@/actions/student/mcq";
+import { stopShieldItLockdown } from "@/lib/shieldit/shieldit-client";
 
 export type McqViolationType =
   | "attempted_copy_paste"
@@ -58,6 +59,7 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
           isSevere,
         });
         if (res.terminated && res.redirectPath && !isSubmittingRef.current) {
+          await stopShieldItLockdown().catch(() => {});
           toast.error("MALPRACTICE LIMIT EXCEEDED", {
             description: "Exam terminated. Score set to 0.",
             duration: 5000,
@@ -133,6 +135,49 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
       setViolationType(null);
     };
 
+    const handleShieldItViolation = (
+      e: CustomEvent<{ type?: string; message?: string }>,
+    ) => {
+      const vType = e.detail?.type;
+      if (
+        vType === "TAB_SWITCH" ||
+        vType === "WINDOW_BLUR" ||
+        vType === "BLOCKED_KEY_PRESS" ||
+        vType === "UNAUTHORIZED_EXTENSION_ENABLED"
+      ) {
+        reportViolation(
+          vType === "WINDOW_BLUR" ? "window_blur" : "tab_switch",
+          true,
+          e.detail?.message ||
+            "Focus lost or navigation away detected by ShieldIt",
+        );
+      }
+    };
+
+    const handleShieldItMessage = (event: MessageEvent) => {
+      if (
+        event.data &&
+        event.data.target === "SHIELDIT_WEB_APP" &&
+        event.data.type === "SHIELDIT_VIOLATION"
+      ) {
+        const v = event.data.violation;
+        const vType = v?.type;
+        if (
+          vType === "TAB_SWITCH" ||
+          vType === "WINDOW_BLUR" ||
+          vType === "BLOCKED_KEY_PRESS" ||
+          vType === "UNAUTHORIZED_EXTENSION_ENABLED"
+        ) {
+          reportViolation(
+            vType === "WINDOW_BLUR" ? "window_blur" : "tab_switch",
+            true,
+            v?.message ||
+              "Focus lost or navigation away detected by ShieldIt",
+          );
+        }
+      }
+    };
+
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("blur", handleBlur);
     document.addEventListener("fullscreenchange", handleFullscreenChange);
@@ -142,6 +187,11 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
     document.addEventListener("cut", handleCopyPaste);
     document.addEventListener("keydown", handleKeyDown);
     window.addEventListener("mcq-submitting", handleSubmitting);
+    window.addEventListener("message", handleShieldItMessage);
+    window.addEventListener(
+      "shieldit:violation" as unknown as keyof WindowEventMap,
+      handleShieldItViolation as EventListener,
+    );
 
     return () => {
       document.removeEventListener("visibilitychange", handleVisibility);
@@ -153,6 +203,11 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
       document.removeEventListener("cut", handleCopyPaste);
       document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("mcq-submitting", handleSubmitting);
+      window.removeEventListener("message", handleShieldItMessage);
+      window.removeEventListener(
+        "shieldit:violation" as unknown as keyof WindowEventMap,
+        handleShieldItViolation as EventListener,
+      );
     };
   }, [reportViolation]);
 

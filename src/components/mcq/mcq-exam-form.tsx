@@ -10,6 +10,7 @@ import {
   PlusCircle,
   Save,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -43,6 +44,7 @@ import { DateTimePicker } from "@/components/ui/date-time-picker";
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -56,6 +58,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import {
   Table,
   TableBody,
@@ -107,6 +110,7 @@ const mcqFormSchema = z.object({
     .number()
     .positive("Marks per question must be greater than 0"),
   shuffleMode: z.enum(["both", "questions_only", "options_only", "none"]),
+  requireShieldIt: z.boolean().default(true),
   assignments: z
     .array(
       z.object({
@@ -136,6 +140,7 @@ export interface McqExamInitialData {
   questionCount: number;
   marksPerQuestion: number;
   shuffleMode: McqShuffleMode;
+  requireShieldIt?: boolean;
   hasAttempts?: boolean;
   questions: Array<{
     id: string;
@@ -256,6 +261,7 @@ export function McqExamForm({
           questionCount: initialData.questionCount,
           marksPerQuestion: initialData.marksPerQuestion,
           shuffleMode: initialData.shuffleMode,
+          requireShieldIt: initialData.requireShieldIt ?? true,
           assignments: initialData.groups.map((g) => ({
             groupId: g.groupId,
             groupName: g.group.name,
@@ -275,6 +281,7 @@ export function McqExamForm({
           questionCount: 30,
           marksPerQuestion: 1,
           shuffleMode: "both",
+          requireShieldIt: true,
           assignments: [],
         },
   });
@@ -642,6 +649,31 @@ export function McqExamForm({
                         )}
                       />
                     </div>
+                    <FormField
+                      control={form.control}
+                      name="requireShieldIt"
+                      render={({ field }) => (
+                        <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4 shadow-xs">
+                          <div className="space-y-0.5">
+                            <FormLabel className="text-base font-semibold flex items-center gap-2">
+                              <ShieldCheck className="h-5 w-5 text-primary" />
+                              Require ShieldIt Extension Proctoring
+                            </FormLabel>
+                            <FormDescription className="text-xs text-muted-foreground">
+                              Enforces secure environment: pauses unauthorized
+                              extensions/AI assistants, detects secondary
+                              monitors, and monitors tab focus.
+                            </FormDescription>
+                          </div>
+                          <FormControl>
+                            <Switch
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                        </FormItem>
+                      )}
+                    />
                     <p className="text-xs text-muted-foreground">
                       Times are selected in your local timezone and stored as
                       exact UTC timestamps.

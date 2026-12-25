@@ -27,8 +27,33 @@ import {
   scoreMcqQuestion,
   sortMcqOptions,
 } from "@/lib/mcq";
+import {
+  generateShieldItChallenge,
+  type ShieldItSignaturePayload,
+  verifyShieldItSignature,
+} from "@/lib/shieldit/shieldit-verifier";
 
 const MAX_MALPRACTICE_LIMIT = 3;
+
+export async function getShieldItMcqChallenge(examId?: string): Promise<
+  | { success: true; userId: string; nonce: string; timestamp: number }
+  | { success: false; error: string }
+> {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+
+  if (!session?.user) {
+    return { success: false, error: "Unauthorized" };
+  }
+
+  const challenge = await generateShieldItChallenge(session.user.id, examId);
+  return {
+    success: true,
+    userId: session.user.id,
+    ...challenge,
+  };
+}
 
 async function requireStudentSession() {
   const session = await auth.api.getSession({
@@ -176,7 +201,10 @@ export async function getStudentMcqExams() {
   });
 }
 
-export async function initializeMcqAttempt(examId: string): Promise<{
+export async function initializeMcqAttempt(
+  examId: string,
+  shielditPayload?: ShieldItSignaturePayload | null,
+): Promise<{
   success: boolean;
   attemptId?: string;
   alreadyCompleted?: boolean;
@@ -201,6 +229,36 @@ export async function initializeMcqAttempt(examId: string): Promise<{
   }
 
   const { exam, effectiveStart, effectiveEnd } = resolved;
+
+  const isMasterEnabled = process.env.NEXT_PUBLIC_ENABLE_SHIELDIT !== "false";
+  const isShieldItRequired =
+    isMasterEnabled && (exam.requireShieldIt ?? true);
+
+  if (
+    isShieldItRequired &&
+    (process.env.REQUIRE_SHIELDIT_HMAC === "true" || shielditPayload)
+  ) {
+    if (!shielditPayload) {
+      return {
+        success: false,
+        error:
+          "ShieldIt Proctor Verification Required: Please ensure the official ShieldIt extension is active.",
+      };
+    }
+    const verification = await verifyShieldItSignature(
+      userId,
+      examId,
+      shielditPayload,
+    );
+    if (!verification.valid) {
+      return {
+        success: false,
+        error:
+          verification.reason ||
+          "ShieldIt security verification failed: Unofficial or tampered extension detected.",
+      };
+    }
+  }
 
   if (resolved.attendancePosted) {
     const attendance = await db.query.mcqExamAttendance.findFirst({
