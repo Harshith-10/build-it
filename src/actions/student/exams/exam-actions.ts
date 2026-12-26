@@ -297,14 +297,54 @@ export async function generateExamQuestions(
   let randomQuestions: { id: string }[] = [];
 
   if (strategyType === "fixed_set") {
-    // Select ALL allowed questions
-    const base = db.select({ id: questions.id }).from(questions);
-    if (allowedQuestionIds.length > 0) {
-      randomQuestions = await base.where(
-        inArray(questions.id, allowedQuestionIds),
-      );
+    const config = strategyConfig as StrategyConfigMap["fixed_set"] | null;
+    const configuredIds = Array.isArray(config?.questionIds)
+      ? Array.from(
+          new Set(
+            config.questionIds.filter(
+              (id): id is string =>
+                typeof id === "string" && id.trim().length > 0,
+            ),
+          ),
+        )
+      : [];
+
+    if (configuredIds.length > 0) {
+      const targetIds =
+        allowedQuestionIds.length > 0
+          ? configuredIds.filter((id) => allowedQuestionIds.includes(id))
+          : configuredIds;
+
+      if (targetIds.length !== configuredIds.length) {
+        throw new Error(
+          `Configuration Error: Some fixed-set questions are no longer in the assigned collections (${targetIds.length}/${configuredIds.length} available).`,
+        );
+      }
+
+      const foundRows = await db
+        .select({ id: questions.id })
+        .from(questions)
+        .where(inArray(questions.id, targetIds));
+      const foundSet = new Set(foundRows.map((r) => r.id));
+
+      if (foundSet.size !== targetIds.length) {
+        throw new Error(
+          `Configuration Error: Some fixed-set questions are missing (${foundSet.size}/${targetIds.length} available).`,
+        );
+      }
+
+      // Preserve configured questionIds order
+      randomQuestions = targetIds.map((id) => ({ id }));
+    } else if (allowedQuestionIds.length > 0) {
+      // Legacy fallback only when no explicit questionIds were configured
+      randomQuestions = await db
+        .select({ id: questions.id })
+        .from(questions)
+        .where(inArray(questions.id, allowedQuestionIds));
     } else {
-      randomQuestions = await base;
+      throw new Error(
+        "Configuration Error: Fixed-set assessment has no questions or collections configured.",
+      );
     }
   } else if (strategyType === "difficulty_mix" || strategyType === "lab_external") {
     const config = strategyConfig as StrategyConfigMap["difficulty_mix"] | null;

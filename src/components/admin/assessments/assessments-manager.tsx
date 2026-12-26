@@ -1439,6 +1439,9 @@ function AssessmentFormDialog({
   const [codingParts, setCodingParts] = useState<CodingAssessmentPart[]>(() => [
     createDefaultCodingPart(1),
   ]);
+  const [unsupportedLegacyStrategy, setUnsupportedLegacyStrategy] = useState<
+    string | null
+  >(null);
 
   const partsLocked = Boolean(
     initial && !isLab && ((initial as any).isOngoing || (initial as any).hasAttempts),
@@ -1507,6 +1510,7 @@ function AssessmentFormDialog({
       setRequireShieldIt(initial.requireShieldIt ?? true);
 
       if (!isLab) {
+        setUnsupportedLegacyStrategy(null);
         const existingParts = getMultiPartStrategyParts(
           initial.strategyType,
           initial.strategyConfig,
@@ -1608,7 +1612,7 @@ function AssessmentFormDialog({
                 totalMarks: computedTotal || legacyMarks,
               },
             ]);
-          } else {
+          } else if (initial.strategyType === "random_n") {
             const legacyCount = Number(legacyConfig.count) || 3;
             setCodingParts([
               {
@@ -1620,6 +1624,10 @@ function AssessmentFormDialog({
                 totalMarks: legacyMarks,
               },
             ]);
+          } else {
+            // Do not silently convert unsupported legacy strategies (e.g. lab_external)
+            setUnsupportedLegacyStrategy(initial.strategyType || "unknown");
+            setCodingParts([]);
           }
         }
       }
@@ -1659,6 +1667,7 @@ function AssessmentFormDialog({
       setStartTimeInput(toDatetimeLocalString(now));
       setEndTimeInput(toDatetimeLocalString(defaultEnd));
       setRequireShieldIt(true);
+      setUnsupportedLegacyStrategy(null);
 
       if (categoryType === "lab_assessment") {
         const targetId = fixedLabId || availableLabs[0]?.id || "";
@@ -1825,6 +1834,12 @@ function AssessmentFormDialog({
     }
 
     if (!isLab) {
+      if (unsupportedLegacyStrategy) {
+        toast.error(
+          `Legacy strategy "${unsupportedLegacyStrategy}" cannot be converted to multi-part coding assessments.`,
+        );
+        return;
+      }
       const validation = validateCodingAssessmentParts(codingParts);
       if (!validation.valid) {
         toast.error(validation.error);
@@ -2086,13 +2101,31 @@ function AssessmentFormDialog({
 
             {/* Multi-Part Builder (Coding Assessments) vs Single-Collection Picker (Lab Assessments) */}
             {!isLab ? (
-              <CodingPartsBuilder
-                parts={codingParts}
-                onChange={setCodingParts}
-                availableCollections={availableCollections}
-                locked={partsLocked}
-                lockReason={partsLockReason}
-              />
+              unsupportedLegacyStrategy ? (
+                <div className="space-y-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs sm:text-sm">
+                  <p className="font-semibold text-amber-700 dark:text-amber-400">
+                    Unsupported legacy strategy: {unsupportedLegacyStrategy}
+                  </p>
+                  <p className="text-muted-foreground">
+                    This coding assessment uses the legacy{" "}
+                    <span className="font-mono font-medium text-foreground">
+                      {unsupportedLegacyStrategy}
+                    </span>{" "}
+                    strategy, which cannot be converted to multi-part coding
+                    assessments without changing its grading rules. Please
+                    manage it from Exams or create a new multi-part coding
+                    assessment.
+                  </p>
+                </div>
+              ) : (
+                <CodingPartsBuilder
+                  parts={codingParts}
+                  onChange={setCodingParts}
+                  availableCollections={availableCollections}
+                  locked={partsLocked}
+                  lockReason={partsLockReason}
+                />
+              )
             ) : (
               <div className="space-y-3 border-t pt-3">
               <div className="space-y-1.5" ref={collectionsContainerRef}>
@@ -2604,7 +2637,9 @@ function AssessmentFormDialog({
             </Button>
             <Button
               type="submit"
-              disabled={submitting}
+              disabled={
+                submitting || (!isLab && Boolean(unsupportedLegacyStrategy))
+              }
               className="gap-1.5 text-xs sm:text-sm h-9 px-4 font-medium"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
