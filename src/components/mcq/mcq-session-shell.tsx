@@ -16,7 +16,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   checkMcqAttendanceStatus,
@@ -287,6 +287,26 @@ export function McqSessionShell({
   const [isFinishing, setIsFinishing] = useState(false);
   const [hasAutoSubmitted, setHasAutoSubmitted] = useState(false);
   const [showSubmitDialog, setShowSubmitDialog] = useState(false);
+  const reportedShieldItDisableRef = useRef(false);
+
+  useEffect(() => {
+    if (!isShieldItRequired || isFinishing) return;
+    if (isInstalled === true) {
+      reportedShieldItDisableRef.current = false;
+      return;
+    }
+    if (isInstalled === false && !reportedShieldItDisableRef.current) {
+      reportedShieldItDisableRef.current = true;
+      window.dispatchEvent(
+        new CustomEvent("shieldit:violation", {
+          detail: {
+            type: "EXTENSION_DISABLED",
+            message: "ShieldIt Proctor extension was disabled or turned off.",
+          },
+        }),
+      );
+    }
+  }, [isInstalled, isFinishing, isShieldItRequired]);
 
   useEffect(() => {
     setSyncedNowMs(Date.now() + serverOffsetMs);

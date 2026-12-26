@@ -160,13 +160,16 @@ export const mcqExamAttendance = pgTable(
     examId: uuid("exam_id")
       .notNull()
       .references(() => mcqExams.id, { onDelete: "cascade" }),
+    groupId: uuid("group_id").references(() => userGroups.id, {
+      onDelete: "cascade",
+    }),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     present: boolean("present").default(false).notNull(),
     markedAt: timestamp("marked_at").defaultNow().notNull(),
   },
-  (t) => [unique().on(t.examId, t.userId)],
+  (t) => [unique().on(t.examId, t.groupId, t.userId)],
 );
 
 export const mcqAttempts = pgTable(
@@ -288,6 +291,10 @@ export const mcqExamAttendanceRelations = relations(
     exam: one(mcqExams, {
       fields: [mcqExamAttendance.examId],
       references: [mcqExams.id],
+    }),
+    group: one(userGroups, {
+      fields: [mcqExamAttendance.groupId],
+      references: [userGroups.id],
     }),
     user: one(user, {
       fields: [mcqExamAttendance.userId],

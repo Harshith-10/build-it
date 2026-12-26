@@ -105,10 +105,11 @@ async function main() {
     CREATE TABLE IF NOT EXISTS "mcq_exam_attendance" (
       "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
       "exam_id" uuid NOT NULL,
+      "group_id" uuid,
       "user_id" text NOT NULL,
       "present" boolean DEFAULT false NOT NULL,
       "marked_at" timestamp DEFAULT now() NOT NULL,
-      CONSTRAINT "mcq_exam_attendance_exam_id_user_id_unique" UNIQUE("exam_id","user_id")
+      CONSTRAINT "mcq_exam_attendance_exam_id_group_id_user_id_unique" UNIQUE("exam_id","group_id","user_id")
     );
   `);
 
@@ -176,6 +177,16 @@ async function main() {
       ADD COLUMN IF NOT EXISTS "correct_options" jsonb DEFAULT '[]'::jsonb NOT NULL;
   `);
 
+  await db.execute(sql`
+    ALTER TABLE "mcq_exam_attendance"
+      ADD COLUMN IF NOT EXISTS "group_id" uuid;
+  `);
+
+  await db.execute(sql`
+    ALTER TABLE "mcq_exam_attendance"
+      DROP CONSTRAINT IF EXISTS "mcq_exam_attendance_exam_id_user_id_unique";
+  `);
+
   const constraints = [
     sql`ALTER TABLE "mcq_exams" ADD CONSTRAINT "mcq_exams_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE set null ON UPDATE no action`,
     sql`ALTER TABLE "mcq_exams" ADD CONSTRAINT "mcq_exams_created_by_user_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action`,
@@ -187,7 +198,9 @@ async function main() {
     sql`ALTER TABLE "mcq_exam_group_faculty" ADD CONSTRAINT "mcq_exam_group_faculty_group_id_user_group_id_fk" FOREIGN KEY ("group_id") REFERENCES "public"."user_group"("id") ON DELETE cascade ON UPDATE no action`,
     sql`ALTER TABLE "mcq_exam_group_faculty" ADD CONSTRAINT "mcq_exam_group_faculty_faculty_id_user_id_fk" FOREIGN KEY ("faculty_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action`,
     sql`ALTER TABLE "mcq_exam_attendance" ADD CONSTRAINT "mcq_exam_attendance_exam_id_mcq_exams_id_fk" FOREIGN KEY ("exam_id") REFERENCES "public"."mcq_exams"("id") ON DELETE cascade ON UPDATE no action`,
+    sql`ALTER TABLE "mcq_exam_attendance" ADD CONSTRAINT "mcq_exam_attendance_group_id_user_group_id_fk" FOREIGN KEY ("group_id") REFERENCES "public"."user_group"("id") ON DELETE cascade ON UPDATE no action`,
     sql`ALTER TABLE "mcq_exam_attendance" ADD CONSTRAINT "mcq_exam_attendance_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action`,
+    sql`ALTER TABLE "mcq_exam_attendance" ADD CONSTRAINT "mcq_exam_attendance_exam_id_group_id_user_id_unique" UNIQUE("exam_id","group_id","user_id")`,
     sql`ALTER TABLE "mcq_attempts" ADD CONSTRAINT "mcq_attempts_exam_id_mcq_exams_id_fk" FOREIGN KEY ("exam_id") REFERENCES "public"."mcq_exams"("id") ON DELETE cascade ON UPDATE no action`,
     sql`ALTER TABLE "mcq_attempts" ADD CONSTRAINT "mcq_attempts_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action`,
     sql`ALTER TABLE "mcq_attempt_answers" ADD CONSTRAINT "mcq_attempt_answers_attempt_id_mcq_attempts_id_fk" FOREIGN KEY ("attempt_id") REFERENCES "public"."mcq_attempts"("id") ON DELETE cascade ON UPDATE no action`,

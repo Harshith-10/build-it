@@ -11,7 +11,8 @@ export type McqViolationType =
   | "tab_switch"
   | "window_blur"
   | "exited_fullscreen"
-  | "right_click";
+  | "right_click"
+  | "extension_disabled";
 
 const DEBOUNCE_MS = 1000;
 
@@ -139,6 +140,15 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
       e: CustomEvent<{ type?: string; message?: string }>,
     ) => {
       const vType = e.detail?.type;
+      if (vType === "EXTENSION_DISABLED") {
+        reportViolation(
+          "extension_disabled",
+          true,
+          e.detail?.message ||
+            "ShieldIt Proctor extension was disabled or turned off.",
+        );
+        return;
+      }
       if (
         vType === "TAB_SWITCH" ||
         vType === "WINDOW_BLUR" ||
@@ -155,13 +165,34 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
     };
 
     const handleShieldItMessage = (event: MessageEvent) => {
+      if (!event.data || event.data.target !== "SHIELDIT_WEB_APP") {
+        return;
+      }
+
       if (
-        event.data &&
-        event.data.target === "SHIELDIT_WEB_APP" &&
-        event.data.type === "SHIELDIT_VIOLATION"
+        event.data.error === "EXTENSION_DISABLED" ||
+        event.data.installed === false
       ) {
+        reportViolation(
+          "extension_disabled",
+          true,
+          "ShieldIt Proctor extension was disabled or turned off.",
+        );
+        return;
+      }
+
+      if (event.data.type === "SHIELDIT_VIOLATION") {
         const v = event.data.violation;
         const vType = v?.type;
+        if (vType === "EXTENSION_DISABLED") {
+          reportViolation(
+            "extension_disabled",
+            true,
+            v?.message ||
+              "ShieldIt Proctor extension was disabled or turned off.",
+          );
+          return;
+        }
         if (
           vType === "TAB_SWITCH" ||
           vType === "WINDOW_BLUR" ||

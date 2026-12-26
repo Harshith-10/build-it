@@ -1306,6 +1306,7 @@ export async function getMcqAttendance(
       const records = await db.query.mcqExamAttendance.findMany({
         where: and(
           eq(mcqExamAttendance.examId, examId),
+          inArray(mcqExamAttendance.groupId, access.targetGroupIds),
           inArray(mcqExamAttendance.userId, studentIds),
         ),
       });
@@ -1368,37 +1369,49 @@ export async function saveMcqAttendance(params: {
       },
     });
 
-    let targetStudentIds = Array.from(
-      new Set(
-        members
-          .filter(
-            (m) =>
-              m.user && m.user.role !== "admin" && m.user.role !== "faculty",
-          )
-          .map((m) => m.userId),
-      ),
-    );
+    const allowedSet =
+      params.allStudentIds && params.allStudentIds.length > 0
+        ? new Set(params.allStudentIds)
+        : null;
 
-    if (params.allStudentIds && params.allStudentIds.length > 0) {
-      const allowedSet = new Set(params.allStudentIds);
-      targetStudentIds = targetStudentIds.filter((id) => allowedSet.has(id));
+    const targetPairMap = new Map<
+      string,
+      { groupId: string; userId: string }
+    >();
+    for (const m of members) {
+      if (!m.user || m.user.role === "admin" || m.user.role === "faculty") {
+        continue;
+      }
+      if (allowedSet && !allowedSet.has(m.userId)) {
+        continue;
+      }
+      targetPairMap.set(`${m.groupId}:${m.userId}`, {
+        groupId: m.groupId,
+        userId: m.userId,
+      });
     }
 
+    const targetPairs = Array.from(targetPairMap.values());
     const presentSet = new Set(params.presentStudentIds);
 
-    if (targetStudentIds.length > 0) {
+    if (targetPairs.length > 0) {
       await db
         .insert(mcqExamAttendance)
         .values(
-          targetStudentIds.map((userId) => ({
+          targetPairs.map(({ groupId, userId }) => ({
             examId: params.examId,
+            groupId,
             userId,
             present: presentSet.has(userId),
             markedAt: new Date(),
           })),
         )
         .onConflictDoUpdate({
-          target: [mcqExamAttendance.examId, mcqExamAttendance.userId],
+          target: [
+            mcqExamAttendance.examId,
+            mcqExamAttendance.groupId,
+            mcqExamAttendance.userId,
+          ],
           set: {
             present: sql`excluded.present`,
             markedAt: new Date(),
@@ -1633,6 +1646,14 @@ export async function getMcqAttemptMalpracticeEvents(attemptId: string) {
   if (session.user.role !== "admin") {
     const access = await resolveMcqAttendanceAccess(attempt.examId);
     if (!access.ok) return [];
+    const member = await db.query.userGroupMembers.findFirst({
+      where: and(
+        eq(userGroupMembers.userId, attempt.userId),
+        inArray(userGroupMembers.groupId, access.uniqueGroupIds),
+      ),
+      columns: { id: true },
+    });
+    if (!member) return [];
   }
 
   return attempt.malpracticeEvents;

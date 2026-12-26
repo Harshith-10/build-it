@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -159,7 +159,6 @@ export async function getStudentMcqExams() {
   ]);
 
   const attemptMap = new Map(userAttempts.map((a) => [a.examId, a]));
-  const attendanceMap = new Map(attendanceRows.map((a) => [a.examId, a]));
   const now = new Date();
 
   return examsList.map((exam) => {
@@ -174,7 +173,10 @@ export async function getStudentMcqExams() {
     const status = deriveMcqExamStatus(effectiveStart, effectiveEnd, now);
 
     const attempt = attemptMap.get(exam.id);
-    const attendance = attendanceMap.get(exam.id);
+    const attendance =
+      attendanceRows.find(
+        (a) => a.examId === exam.id && a.groupId === targetSlot?.groupId,
+      ) ?? attendanceRows.find((a) => a.examId === exam.id && a.groupId === null);
     const attendanceLocked =
       Boolean(targetSlot?.attendancePosted) &&
       Boolean(attendance && !attendance.present);
@@ -199,6 +201,24 @@ export async function getStudentMcqExams() {
       attendanceLocked,
     };
   });
+}
+
+export async function getStudentMcqSectionAttendance(
+  examId: string,
+  userId: string,
+  groupId: string,
+) {
+  const rows = await db.query.mcqExamAttendance.findMany({
+    where: and(
+      eq(mcqExamAttendance.examId, examId),
+      eq(mcqExamAttendance.userId, userId),
+      or(
+        eq(mcqExamAttendance.groupId, groupId),
+        isNull(mcqExamAttendance.groupId),
+      ),
+    ),
+  });
+  return rows.find((r) => r.groupId === groupId) ?? rows[0] ?? null;
 }
 
 export async function initializeMcqAttempt(
@@ -233,11 +253,9 @@ export async function initializeMcqAttempt(
   const isMasterEnabled = process.env.NEXT_PUBLIC_ENABLE_SHIELDIT !== "false";
   const isShieldItRequired =
     isMasterEnabled && (exam.requireShieldIt ?? true);
+  const isShieldItHmacRequired = process.env.REQUIRE_SHIELDIT_HMAC !== "false";
 
-  if (
-    isShieldItRequired &&
-    (process.env.REQUIRE_SHIELDIT_HMAC === "true" || shielditPayload)
-  ) {
+  if (isShieldItRequired && (isShieldItHmacRequired || shielditPayload)) {
     if (!shielditPayload) {
       return {
         success: false,
@@ -261,12 +279,11 @@ export async function initializeMcqAttempt(
   }
 
   if (resolved.attendancePosted) {
-    const attendance = await db.query.mcqExamAttendance.findFirst({
-      where: and(
-        eq(mcqExamAttendance.examId, examId),
-        eq(mcqExamAttendance.userId, userId),
-      ),
-    });
+    const attendance = await getStudentMcqSectionAttendance(
+      examId,
+      userId,
+      resolved.targetGroupId,
+    );
     if (attendance && !attendance.present) {
       return {
         success: false,
@@ -846,12 +863,11 @@ export async function checkMcqAttendanceStatus(attemptId: string) {
     return { locked: false, examId: attempt.exam.id };
   }
 
-  const attendance = await db.query.mcqExamAttendance.findFirst({
-    where: and(
-      eq(mcqExamAttendance.examId, attempt.exam.id),
-      eq(mcqExamAttendance.userId, session.user.id),
-    ),
-  });
+  const attendance = await getStudentMcqSectionAttendance(
+    attempt.exam.id,
+    session.user.id,
+    resolved.targetGroupId,
+  );
 
   return {
     locked: Boolean(attendance && !attendance.present),
