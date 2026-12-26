@@ -25,6 +25,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
   Users,
 } from "lucide-react";
@@ -94,6 +95,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import {
   Table,
   TableBody,
@@ -103,7 +105,19 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  type CodingAssessmentPart,
+  computeDifficultyMixTotalMarks,
+  computeExamTotalMarksFromParts,
+  getMultiPartStrategyParts,
+  roundMarks,
+  validateCodingAssessmentParts,
+} from "@/lib/coding-parts";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
+import {
+  CodingPartsBuilder,
+  createDefaultCodingPart,
+} from "./coding-parts-builder";
 
 type AssessmentCategory = "lab_assessment" | "coding_assessment";
 
@@ -422,7 +436,13 @@ export function AssessmentsManager({
         }
       }
 
-      const strategyType = "Random N";
+      const parts = getMultiPartStrategyParts(
+        item.strategyType,
+        item.strategyConfig,
+      );
+      const strategyType = parts
+        ? `${parts.length} ${parts.length === 1 ? "Part" : "Parts"}`
+        : "Random N";
 
       return {
         id: item.id,
@@ -1403,6 +1423,7 @@ function AssessmentFormDialog({
   const [questionCount, setQuestionCount] = useState(isLab ? 2 : 3);
   const [startTimeInput, setStartTimeInput] = useState("");
   const [endTimeInput, setEndTimeInput] = useState("");
+  const [requireShieldIt, setRequireShieldIt] = useState(true);
   const [collectionSearch, setCollectionSearch] = useState("");
   const [collectionsOpen, setCollectionsOpen] = useState(false);
   const [groupSearch, setGroupSearch] = useState("");
@@ -1415,6 +1436,21 @@ function AssessmentFormDialog({
   const [groupAssignments, setGroupAssignments] = useState<
     { groupId: string; facultyIds: string[] }[]
   >([]);
+  const [codingParts, setCodingParts] = useState<CodingAssessmentPart[]>(() => [
+    createDefaultCodingPart(1),
+  ]);
+  const [unsupportedLegacyStrategy, setUnsupportedLegacyStrategy] = useState<
+    string | null
+  >(null);
+
+  const partsLocked = Boolean(
+    initial && !isLab && ((initial as any).isOngoing || (initial as any).hasAttempts),
+  );
+  const partsLockReason = (initial as any)?.isOngoing
+    ? "Parts cannot be modified while the coding assessment is ongoing."
+    : (initial as any)?.hasAttempts
+      ? "Parts cannot be modified after students have already started this assessment."
+      : null;
 
   const selectedLabObj = availableLabs.find((l) => l.id === selectedLabId);
   const selectedCodingFolderObj = availableCodingFolders?.find(
@@ -1471,6 +1507,130 @@ function AssessmentFormDialog({
       );
       setStartTimeInput(toDatetimeLocalString(initial.startTime));
       setEndTimeInput(toDatetimeLocalString(initial.endTime));
+      setRequireShieldIt(initial.requireShieldIt ?? true);
+
+      if (!isLab) {
+        setUnsupportedLegacyStrategy(null);
+        const existingParts = getMultiPartStrategyParts(
+          initial.strategyType,
+          initial.strategyConfig,
+        );
+        if (existingParts && existingParts.length > 0) {
+          setCodingParts(existingParts);
+        } else {
+          // Legacy single-part coding assessment fallback: preserve original strategy
+          const legacyConfig = (initial as any).strategyConfig ?? {};
+          const legacyGrading = (initial as any).gradingConfig ?? {};
+          const joinedCols: string[] =
+            (initial as any).collections?.map((c: any) => c.collectionId) || [];
+          const legacyCols: string[] =
+            joinedCols.length > 0
+              ? joinedCols
+              : Array.isArray(legacyConfig.collectionIds)
+                ? legacyConfig.collectionIds.filter(
+                    (id: unknown): id is string =>
+                      typeof id === "string" && id.trim().length > 0,
+                  )
+                : [];
+          const legacyMarks = Number(legacyGrading.totalMarks) || 100;
+
+          if (initial.strategyType === "fixed_set") {
+            const legacyQuestionIds = Array.isArray(legacyConfig.questionIds)
+              ? legacyConfig.questionIds.filter(
+                  (id: unknown): id is string =>
+                    typeof id === "string" && id.trim().length > 0,
+                )
+              : [];
+            setCodingParts([
+              {
+                id: "part-1",
+                title: "Part 1",
+                collectionIds: legacyCols,
+                strategyType: "fixed_set",
+                questionIds: legacyQuestionIds,
+                totalMarks: legacyMarks,
+              },
+            ]);
+          } else if (initial.strategyType === "difficulty_mix") {
+            const easy = Math.max(0, Math.floor(Number(legacyConfig.easy) || 0));
+            const medium = Math.max(
+              0,
+              Math.floor(Number(legacyConfig.medium) || 0),
+            );
+            const hard = Math.max(0, Math.floor(Number(legacyConfig.hard) || 0));
+            const totalQuestions = easy + medium + hard;
+
+            let easyMarks = 0;
+            let mediumMarks = 0;
+            let hardMarks = 0;
+
+            if (initial.gradingStrategy === "difficulty_based") {
+              easyMarks = Math.max(
+                0,
+                Number(legacyGrading.easyWeight ?? 5) || 0,
+              );
+              mediumMarks = Math.max(
+                0,
+                Number(legacyGrading.mediumWeight ?? 10) || 0,
+              );
+              hardMarks = Math.max(
+                0,
+                Number(legacyGrading.hardWeight ?? 20) || 0,
+              );
+            } else if (initial.gradingStrategy === "lab_external") {
+              easyMarks = Math.max(0, Number(legacyGrading.easyMarks) || 0);
+              mediumMarks = Math.max(0, Number(legacyGrading.mediumMarks) || 0);
+              hardMarks = Math.max(0, Number(legacyGrading.hardMarks) || 0);
+            } else if (totalQuestions > 0) {
+              const perQuestion = roundMarks(legacyMarks / totalQuestions);
+              easyMarks = perQuestion;
+              mediumMarks = perQuestion;
+              hardMarks = perQuestion;
+            }
+
+            const computedTotal = computeDifficultyMixTotalMarks({
+              easy,
+              medium,
+              hard,
+              easyMarks,
+              mediumMarks,
+              hardMarks,
+            });
+
+            setCodingParts([
+              {
+                id: "part-1",
+                title: "Part 1",
+                collectionIds: legacyCols,
+                strategyType: "difficulty_mix",
+                easy,
+                medium,
+                hard,
+                easyMarks,
+                mediumMarks,
+                hardMarks,
+                totalMarks: computedTotal || legacyMarks,
+              },
+            ]);
+          } else if (initial.strategyType === "random_n") {
+            const legacyCount = Number(legacyConfig.count) || 3;
+            setCodingParts([
+              {
+                id: "part-1",
+                title: "Part 1",
+                collectionIds: legacyCols,
+                strategyType: "random_n",
+                count: legacyCount,
+                totalMarks: legacyMarks,
+              },
+            ]);
+          } else {
+            // Do not silently convert unsupported legacy strategies (e.g. lab_external)
+            setUnsupportedLegacyStrategy(initial.strategyType || "unknown");
+            setCodingParts([]);
+          }
+        }
+      }
 
       const savedExIds = (initial as any).strategyConfig?.exerciseIds;
       if (Array.isArray(savedExIds)) {
@@ -1506,6 +1666,8 @@ function AssessmentFormDialog({
       const defaultEnd = new Date(now.getTime() + 3 * 60 * 60 * 1000);
       setStartTimeInput(toDatetimeLocalString(now));
       setEndTimeInput(toDatetimeLocalString(defaultEnd));
+      setRequireShieldIt(true);
+      setUnsupportedLegacyStrategy(null);
 
       if (categoryType === "lab_assessment") {
         const targetId = fixedLabId || availableLabs[0]?.id || "";
@@ -1548,6 +1710,7 @@ function AssessmentFormDialog({
         setSelectedLabId(targetFolderId);
         setSelectedExerciseIds([]);
         setGroupAssignments([]);
+        setCodingParts([createDefaultCodingPart(1)]);
       }
     }
   }, [
@@ -1670,6 +1833,58 @@ function AssessmentFormDialog({
       return;
     }
 
+    if (!isLab) {
+      if (unsupportedLegacyStrategy) {
+        toast.error(
+          `Legacy strategy "${unsupportedLegacyStrategy}" cannot be converted to multi-part coding assessments.`,
+        );
+        return;
+      }
+      const validation = validateCodingAssessmentParts(codingParts);
+      if (!validation.valid) {
+        toast.error(validation.error);
+        return;
+      }
+
+      try {
+        setSubmitting(true);
+        const payload: UpsertAssessmentInput = {
+          id: initial?.id,
+          title: title.trim(),
+          description: description.trim() || null,
+          assessmentType: category,
+          labId: selectedLabId || null,
+          durationMinutes: Number(durationMinutes) || 60,
+          totalMarks: computeExamTotalMarksFromParts(validation.normalizedParts),
+          startTime: startTimeInput ? new Date(startTimeInput) : null,
+          endTime: endTimeInput ? new Date(endTimeInput) : null,
+          requiresPin: false,
+          requireShieldIt,
+          strategyType: "multi_part",
+          gradingStrategy: "multi_part",
+          parts: validation.normalizedParts,
+          groupAssignments,
+        };
+
+        const res = await upsertAssessment(payload);
+        if (res.success) {
+          toast.success(
+            initial
+              ? "Coding Assessment updated successfully"
+              : "Coding Assessment created successfully",
+          );
+          onSaved();
+        } else {
+          toast.error(res.error || "Failed to save assessment");
+        }
+      } catch (err: any) {
+        toast.error(err.message || "Failed to save assessment");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const finalCollectionIds = Array.from(new Set(selectedCollectionIds));
 
     if (finalCollectionIds.length === 0) {
@@ -1691,6 +1906,7 @@ function AssessmentFormDialog({
         startTime: startTimeInput ? new Date(startTimeInput) : null,
         endTime: endTimeInput ? new Date(endTimeInput) : null,
         requiresPin: false,
+        requireShieldIt,
         strategyType: "random_n",
         strategyConfig: {
           count: Number(questionCount) || (isLab ? 2 : 3),
@@ -1883,8 +2099,35 @@ function AssessmentFormDialog({
               </div>
             )}
 
-            {/* Problem Collections Dropdown & Question Count */}
-            <div className="space-y-3 border-t pt-3">
+            {/* Multi-Part Builder (Coding Assessments) vs Single-Collection Picker (Lab Assessments) */}
+            {!isLab ? (
+              unsupportedLegacyStrategy ? (
+                <div className="space-y-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs sm:text-sm">
+                  <p className="font-semibold text-amber-700 dark:text-amber-400">
+                    Unsupported legacy strategy: {unsupportedLegacyStrategy}
+                  </p>
+                  <p className="text-muted-foreground">
+                    This coding assessment uses the legacy{" "}
+                    <span className="font-mono font-medium text-foreground">
+                      {unsupportedLegacyStrategy}
+                    </span>{" "}
+                    strategy, which cannot be converted to multi-part coding
+                    assessments without changing its grading rules. Please
+                    manage it from Exams or create a new multi-part coding
+                    assessment.
+                  </p>
+                </div>
+              ) : (
+                <CodingPartsBuilder
+                  parts={codingParts}
+                  onChange={setCodingParts}
+                  availableCollections={availableCollections}
+                  locked={partsLocked}
+                  lockReason={partsLockReason}
+                />
+              )
+            ) : (
+              <div className="space-y-3 border-t pt-3">
               <div className="space-y-1.5" ref={collectionsContainerRef}>
                 <div className="flex items-center justify-between">
                   <Label className="text-xs sm:text-sm font-medium">
@@ -2056,12 +2299,15 @@ function AssessmentFormDialog({
                 />
               </div>
             </div>
+            )}
 
             {/* Duration & Total Marks */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 border-t pt-3">
+            <div
+              className={`grid grid-cols-1 ${isLab ? "sm:grid-cols-2" : ""} gap-3 sm:gap-4 border-t pt-3`}
+            >
               <div className="space-y-1.5">
                 <Label htmlFor="duration" className="text-xs sm:text-sm">
-                  Duration (Minutes)
+                  Duration (Minutes) *
                 </Label>
                 <Input
                   id="duration"
@@ -2074,20 +2320,22 @@ function AssessmentFormDialog({
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="total-marks" className="text-xs sm:text-sm">
-                  Total Marks
-                </Label>
-                <Input
-                  id="total-marks"
-                  type="number"
-                  min={1}
-                  max={1000}
-                  value={totalMarks}
-                  onChange={(e) => setTotalMarks(Number(e.target.value))}
-                  className="text-xs sm:text-sm"
-                />
-              </div>
+              {isLab && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="total-marks" className="text-xs sm:text-sm">
+                    Total Marks
+                  </Label>
+                  <Input
+                    id="total-marks"
+                    type="number"
+                    min={1}
+                    max={1000}
+                    value={totalMarks}
+                    onChange={(e) => setTotalMarks(Number(e.target.value))}
+                    className="text-xs sm:text-sm"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Assessment Schedule Window */}
@@ -2123,6 +2371,31 @@ function AssessmentFormDialog({
                   onChange={(e) => setEndTimeInput(e.target.value)}
                   className="text-xs sm:text-sm"
                   required
+                />
+              </div>
+            </div>
+
+            {/* ShieldIt Extension Proctoring Toggle */}
+            <div className="border-t pt-3">
+              <div className="flex flex-row items-center justify-between gap-4 rounded-lg border p-3.5 sm:p-4 shadow-xs">
+                <div className="space-y-0.5">
+                  <Label
+                    htmlFor="require-shieldit"
+                    className="text-xs sm:text-sm font-semibold flex items-center gap-2 cursor-pointer"
+                  >
+                    <ShieldCheck className="h-4 w-4 sm:h-5 sm:w-5 text-primary shrink-0" />
+                    Require ShieldIt Extension Proctoring
+                  </Label>
+                  <p className="text-[11px] sm:text-xs text-muted-foreground">
+                    Enforces secure environment: pauses unauthorized
+                    extensions/AI assistants, detects secondary monitors, and
+                    monitors tab focus.
+                  </p>
+                </div>
+                <Switch
+                  id="require-shieldit"
+                  checked={requireShieldIt}
+                  onCheckedChange={setRequireShieldIt}
                 />
               </div>
             </div>
@@ -2364,7 +2637,9 @@ function AssessmentFormDialog({
             </Button>
             <Button
               type="submit"
-              disabled={submitting}
+              disabled={
+                submitting || (!isLab && Boolean(unsupportedLegacyStrategy))
+              }
               className="gap-1.5 text-xs sm:text-sm h-9 px-4 font-medium"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}

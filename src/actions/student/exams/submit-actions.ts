@@ -9,6 +9,7 @@ import { examAssignments, submissions } from "@/db/schema/assignments";
 import { questions, testCases } from "@/db/schema/questions";
 import { auth } from "@/lib/auth";
 import { buildExamTimingSnapshot } from "@/lib/exam";
+import { calculateMultiPartScore } from "@/lib/coding-parts";
 import { calculateGradingScore } from "@/lib/grading";
 import {
   executeCode,
@@ -251,28 +252,43 @@ export async function submitQuestion(
     const gradingStrategy = assignment.exam.gradingStrategy;
     const gradingConfig = assignment.exam
       .gradingConfig as GradingConfigMap[keyof GradingConfigMap];
-    const questionDifficulties: Record<string, "easy" | "medium" | "hard"> = {};
 
-    if (gradingStrategy === "difficulty_based") {
-      const questionDetails = await db.query.questions.findMany({
-        where: inArray(questions.id, assignedQuestionIds),
-        columns: {
-          id: true,
-          difficulty: true,
-        },
-      });
-      questionDetails.forEach((q) => {
-        questionDifficulties[q.id] = q.difficulty;
+    let newScore = 0;
+
+    if (
+      Array.isArray(assignment.assignedParts) &&
+      assignment.assignedParts.length > 0
+    ) {
+      newScore = calculateMultiPartScore(
+        assignment.assignedParts,
+        questionScores,
+        passedQuestionIds,
+      );
+    } else {
+      const questionDifficulties: Record<string, "easy" | "medium" | "hard"> =
+        {};
+
+      if (gradingStrategy === "difficulty_based") {
+        const questionDetails = await db.query.questions.findMany({
+          where: inArray(questions.id, assignedQuestionIds),
+          columns: {
+            id: true,
+            difficulty: true,
+          },
+        });
+        questionDetails.forEach((q) => {
+          questionDifficulties[q.id] = q.difficulty;
+        });
+      }
+
+      newScore = calculateGradingScore({
+        strategy: gradingStrategy,
+        config: gradingConfig,
+        passedQuestionIds: Array.from(passedQuestionIds),
+        questionDifficulties,
+        questionScores,
       });
     }
-
-    const newScore = calculateGradingScore({
-      strategy: gradingStrategy,
-      config: gradingConfig,
-      passedQuestionIds: Array.from(passedQuestionIds),
-      questionDifficulties,
-      questionScores,
-    });
 
     // Score is monotonically increasing - only update if new score is higher
     if (newScore > (assignment.score || 0)) {

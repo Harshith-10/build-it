@@ -168,6 +168,25 @@ export function AssessmentSubmissionsView({
     });
   }
 
+  const partColumns = useMemo(() => {
+    const map = new Map<
+      string,
+      { partId: string; title: string; totalMarks: number }
+    >();
+    for (const sub of submissionsList) {
+      for (const p of sub.partScores ?? []) {
+        if (!map.has(p.partId)) {
+          map.set(p.partId, {
+            partId: p.partId,
+            title: p.title,
+            totalMarks: p.totalMarks,
+          });
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [submissionsList]);
+
   function handleExportCSV() {
     if (filteredSubmissions.length === 0) {
       toast.error("No submissions available to export");
@@ -181,7 +200,8 @@ export function AssessmentSubmissionsView({
       "Email",
       "Section",
       "Status",
-      "Score",
+      ...partColumns.map((p) => `${p.title} (${p.totalMarks})`),
+      partColumns.length > 0 ? "Total Score" : "Score",
       "Total Marks",
       "Malpractice Alerts",
       "Attempted At",
@@ -200,6 +220,10 @@ export function AssessmentSubmissionsView({
       s.user?.email ?? "-",
       s.user?.section ?? "-",
       s.status ?? "-",
+      ...partColumns.map((col) => {
+        const match = s.partScores?.find((p) => p.partId === col.partId);
+        return match ? match.score : "-";
+      }),
       s.score ?? 0,
       totalMarks,
       s.malpracticeCount ?? 0,
@@ -218,11 +242,19 @@ export function AssessmentSubmissionsView({
       .map((row) => row.map(escapeCsv).join(","))
       .join("\n");
 
+    const selectedGroup =
+      sectionFilter === "all"
+        ? null
+        : assignedGroups.find((g) => g.groupId === sectionFilter);
+    const sectionSuffix = selectedGroup
+      ? `_${selectedGroup.groupName.replace(/[^a-zA-Z0-9_-]/g, "_")}`
+      : "";
+
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${assessmentTitle.replace(/[^a-zA-Z0-9_-]/g, "_")}_Submissions.csv`;
+    link.download = `${assessmentTitle.replace(/[^a-zA-Z0-9_-]/g, "_")}${sectionSuffix}_Submissions.csv`;
     link.click();
     URL.revokeObjectURL(url);
     toast.success("Submissions exported successfully");
@@ -271,7 +303,7 @@ export function AssessmentSubmissionsView({
         </div>
 
         <div className="flex items-center gap-2">
-          {assignedGroups.length > 1 && (
+          {assignedGroups.length > 0 && (
             <Select
               value={sectionFilter}
               onValueChange={(value) => {
@@ -402,7 +434,16 @@ export function AssessmentSubmissionsView({
                     </TableCell>
 
                     <TableCell className="text-xs font-bold text-foreground">
-                      {sub.score ?? 0}
+                      <div className="flex flex-col gap-0.5">
+                        <span>{sub.score ?? 0}</span>
+                        {sub.partScores && sub.partScores.length > 0 && (
+                          <span className="text-[10px] font-normal text-muted-foreground whitespace-nowrap">
+                            {sub.partScores
+                              .map((p) => `${p.title}: ${p.score}/${p.totalMarks}`)
+                              .join(" · ")}
+                          </span>
+                        )}
+                      </div>
                     </TableCell>
 
                     <TableCell className="text-xs">

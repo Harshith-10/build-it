@@ -41,6 +41,9 @@ export default async function StudentAssessmentResultsPage({
       submissions: {
         columns: {
           questionId: true,
+          testCasesPassed: true,
+          totalTestCases: true,
+          verdict: true,
         },
       },
     },

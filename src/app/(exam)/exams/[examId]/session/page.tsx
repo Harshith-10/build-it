@@ -44,7 +44,7 @@ export default async function SessionPage({
     return <div>No questions assigned.</div>;
   }
 
-  const questionList = await db.query.questions.findMany({
+  const questionListRaw = await db.query.questions.findMany({
     where: inArray(questions.id, questionIds),
     columns: {
       id: true,
@@ -64,6 +64,12 @@ export default async function SessionPage({
       },
     },
   });
+
+  // Preserve assignedQuestionIds order
+  const questionById = new Map(questionListRaw.map((q) => [q.id, q]));
+  const questionList = questionIds
+    .map((id) => questionById.get(id))
+    .filter((q): q is NonNullable<typeof q> => Boolean(q));
 
   // Fetch exam details for title and config
   const exam = await db.query.exams.findFirst({
@@ -109,7 +115,11 @@ export default async function SessionPage({
     })
     .from(submissions)
     .where(eq(submissions.assignmentId, assignment.id))
-    .orderBy(submissions.questionId, submissions.language, desc(submissions.createdAt));
+    .orderBy(
+      submissions.questionId,
+      submissions.language,
+      desc(submissions.createdAt),
+    );
 
   const latestSubmissions: Record<string, Record<string, string>> = {};
   for (const sub of latestSubmissionsList) {
@@ -122,6 +132,7 @@ export default async function SessionPage({
   return (
     <IDEShell
       questions={questionList}
+      assignedParts={assignment.assignedParts ?? undefined}
       user={{
         id: session.user.id,
         name: session.user.name,

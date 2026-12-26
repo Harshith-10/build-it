@@ -1,6 +1,7 @@
 import { inArray } from "drizzle-orm";
 import { CheckCircle2, Clock3, ListChecks, Trophy } from "lucide-react";
 import { ReturnToDashboardButton } from "@/app/(exam)/exams/[examId]/results/return-to-dashboard-button";
+import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
@@ -12,6 +13,10 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { db } from "@/db";
 import { type GradingConfigMap, questions } from "@/db/schema";
+import {
+  type AssignedExamPart,
+  calculateMultiPartScoreBreakdown,
+} from "@/lib/coding-parts";
 
 interface ExamResultsViewProps {
   exam: {
@@ -25,9 +30,15 @@ interface ExamResultsViewProps {
   assignment: {
     score: number | null;
     assignedQuestionIds: unknown;
+    assignedParts?: unknown;
     startedAt: Date | null;
     completedAt: Date | null;
-    submissions: Array<{ questionId: string }>;
+    submissions: Array<{
+      questionId: string;
+      testCasesPassed?: number | null;
+      totalTestCases?: number | null;
+      verdict?: string | null;
+    }>;
   };
   returnHref?: string;
   returnLabel?: string;
@@ -95,9 +106,34 @@ export async function ExamResultsView({
     if (thresholds.length > 0) {
       totalPossibleScore = Math.max(...thresholds.map((r) => r.marks));
     }
+  } else if (gradingStrategy === "multi_part") {
+    const config = gradingConfig as GradingConfigMap["multi_part"];
+    const assignedPartsList = Array.isArray(assignment.assignedParts)
+      ? (assignment.assignedParts as AssignedExamPart[])
+      : null;
+    totalPossibleScore =
+      config?.totalMarks ??
+      (assignedPartsList
+        ? assignedPartsList.reduce((sum, p) => sum + (p.totalMarks || 0), 0)
+        : 0);
   } else {
     totalPossibleScore = 50;
   }
+
+  const assignedPartsList = Array.isArray(assignment.assignedParts)
+    ? (assignment.assignedParts as AssignedExamPart[])
+    : null;
+  const partBreakdowns = assignedPartsList
+    ? calculateMultiPartScoreBreakdown(
+        assignedPartsList,
+        assignment.submissions.map((s) => ({
+          questionId: s.questionId,
+          testCasesPassed: s.testCasesPassed ?? null,
+          totalTestCases: s.totalTestCases ?? null,
+          verdict: s.verdict ?? null,
+        })),
+      )
+    : [];
 
   const scorePercent =
     totalPossibleScore > 0
@@ -171,7 +207,7 @@ export async function ExamResultsView({
           </CardDescription>
         </CardHeader>
 
-        <CardContent className="space-y-6">
+        <CardContent className="space-y-4">
           <div className="rounded-lg border p-5 text-center">
             <div className="text-sm text-muted-foreground">Total Score</div>
             <div className="mt-1 text-5xl font-bold tracking-tight">
@@ -189,17 +225,17 @@ export async function ExamResultsView({
             </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Card>
-              <CardContent className="flex items-center justify-between p-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Card className="py-0 gap-0">
+              <CardContent className="flex items-center justify-between px-4 py-3">
                 <div>
                   <p className="text-xs text-muted-foreground">
                     Questions Attempted
                   </p>
-                  <p className="mt-1 text-xl font-semibold">
+                  <p className="mt-0.5 text-lg font-semibold leading-tight">
                     {questionsAttempted} / {totalQuestions}
                   </p>
-                  <p className="mt-2 text-xs text-muted-foreground">
+                  <p className="mt-1 text-[11px] text-muted-foreground">
                     Completion rate: {attemptedPercent}%
                   </p>
                 </div>
@@ -207,12 +243,14 @@ export async function ExamResultsView({
               </CardContent>
             </Card>
 
-            <Card>
-              <CardContent className="flex items-center justify-between p-4">
+            <Card className="py-0 gap-0">
+              <CardContent className="flex items-center justify-between px-4 py-3">
                 <div>
                   <p className="text-xs text-muted-foreground">Time Taken</p>
-                  <p className="mt-1 text-xl font-semibold">{timeTaken}</p>
-                  <p className="mt-2 text-xs text-muted-foreground">
+                  <p className="mt-0.5 text-lg font-semibold leading-tight">
+                    {timeTaken}
+                  </p>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
                     {isAssessment
                       ? "Based on assessment session timestamps"
                       : "Based on exam session timestamps"}
@@ -222,6 +260,58 @@ export async function ExamResultsView({
               </CardContent>
             </Card>
           </div>
+
+          {partBreakdowns.length > 0 && (
+            <div className="space-y-2.5 rounded-lg border p-4">
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                Parts Summary
+              </p>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {partBreakdowns.map((part) => {
+                  const partPercent =
+                    part.totalMarks > 0
+                      ? Math.max(
+                          0,
+                          Math.min(
+                            100,
+                            Math.round((part.score / part.totalMarks) * 100),
+                          ),
+                        )
+                      : 0;
+                  return (
+                    <div
+                      key={part.partId}
+                      className="space-y-2 rounded-md border bg-muted/20 px-3 py-2.5 text-sm"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-medium truncate">{part.title}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {part.attemptedCount} / {part.questionCount}{" "}
+                            attempted
+                          </p>
+                          <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                            Score:{" "}
+                            <span className="font-semibold text-foreground">
+                              {part.score}
+                            </span>{" "}
+                            / {part.totalMarks}
+                          </p>
+                        </div>
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 tabular-nums text-[11px] font-medium text-muted-foreground"
+                        >
+                          {partPercent}%
+                        </Badge>
+                      </div>
+                      <Progress value={partPercent} className="h-1.5" />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center justify-center gap-2 rounded-md bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
             <Trophy className="h-4 w-4" />

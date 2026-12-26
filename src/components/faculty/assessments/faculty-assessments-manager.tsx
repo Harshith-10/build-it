@@ -71,6 +71,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
+import { getMultiPartStrategyParts } from "@/lib/coding-parts";
 
 type FacultyAssessmentItem = Awaited<
   ReturnType<typeof getFacultyAssessments>
@@ -381,6 +382,10 @@ export function FacultyAssessmentsManager({
         }
 
         const sectionNames = groups.map((g) => g.groupName);
+        const multiParts = getMultiPartStrategyParts(
+          item.strategyType,
+          item.strategyConfig,
+        );
 
         rows.push({
           id: item.id,
@@ -388,7 +393,9 @@ export function FacultyAssessmentsManager({
           title: item.title,
           description: item.description,
           assessmentType: item.assessmentType,
-          strategyType: "Random N",
+          strategyType: multiParts
+            ? `${multiParts.length} ${multiParts.length === 1 ? "Part" : "Parts"}`
+            : "Random N",
           sectionNames,
           groupId: null,
           startTime: repGroup?.startTime || item.startTime || null,
@@ -421,13 +428,20 @@ export function FacultyAssessmentsManager({
           else status = "Upcoming";
         }
 
+        const multiParts = getMultiPartStrategyParts(
+          item.strategyType,
+          item.strategyConfig,
+        );
+
         rows.push({
           id: `${item.id}-${matchingGroup.groupId}`,
           assessmentId: item.id,
           title: item.title,
           description: item.description,
           assessmentType: item.assessmentType,
-          strategyType: "Random N",
+          strategyType: multiParts
+            ? `${multiParts.length} ${multiParts.length === 1 ? "Part" : "Parts"}`
+            : "Random N",
           sectionNames: [matchingGroup.groupName],
           groupId: matchingGroup.groupId,
           startTime: matchingGroup.startTime ?? null,

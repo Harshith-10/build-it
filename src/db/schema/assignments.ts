@@ -1,6 +1,7 @@
 import { relations } from "drizzle-orm";
 import {
   boolean,
+  doublePrecision,
   integer,
   jsonb,
   pgEnum,
@@ -9,6 +10,7 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { AssignedExamPart } from "@/lib/coding-parts";
 import { user } from "./auth";
 import { exams } from "./exams";
 import { questions } from "./questions";
@@ -36,8 +38,10 @@ export const examAssignments = pgTable("exam_assignments", {
   assignedQuestionIds: jsonb("assigned_question_ids")
     .$type<string[]>()
     .notNull(),
+  assignedParts: jsonb("assigned_parts")
+    .$type<AssignedExamPart[]>(),
   status: assignmentStatusEnum("status").default("not_started").notNull(),
-  score: integer("score").default(0),
+  score: doublePrecision("score").default(0),
   startedAt: timestamp("started_at"),
   completedAt: timestamp("completed_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
