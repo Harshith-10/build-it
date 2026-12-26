@@ -394,6 +394,45 @@ export async function upsertAssessment(data: UpsertAssessmentInput) {
         totalMarks: Number(data.totalMarks) || 100,
       };
 
+    const existing = assessmentId
+      ? await db.query.exams.findFirst({
+          where: eq(exams.id, assessmentId),
+          with: {
+            groups: true,
+          },
+        })
+      : null;
+
+    if (assessmentId && !existing) {
+      return { success: false, error: "Assessment not found" };
+    }
+
+    let isLockedCodingAssessment = false;
+    let lockReasonMessage = "";
+    if (existing && existing.assessmentType === "coding_assessment") {
+      const now = new Date();
+      const isGloballyOngoing =
+        now >= existing.startTime && now <= existing.endTime;
+      const hasActiveSlot = existing.groups.some((g) => {
+        const s = g.startTime ?? existing.startTime;
+        const e = g.endTime ?? existing.endTime;
+        return Boolean(s && e && now >= s && now <= e);
+      });
+      const [attemptRow] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(examAssignments)
+        .where(eq(examAssignments.examId, existing.id));
+      const hasAttempts = (Number(attemptRow?.count) || 0) > 0;
+
+      if (isGloballyOngoing || hasActiveSlot || hasAttempts) {
+        isLockedCodingAssessment = true;
+        lockReasonMessage =
+          isGloballyOngoing || hasActiveSlot
+            ? "Parts cannot be modified while the coding assessment is ongoing."
+            : "Parts cannot be modified after students have already started this assessment.";
+      }
+    }
+
     const partsInput = data.parts;
     const isMultiPartCoding =
       data.assessmentType === "coding_assessment" &&
@@ -563,6 +602,7 @@ export async function upsertAssessment(data: UpsertAssessmentInput) {
       const uniqueCollectionIds = Array.from(new Set(rawCollectionIds));
 
       if (
+        !isLockedCodingAssessment &&
         data.strategyType !== "lab_external" &&
         uniqueCollectionIds.length === 0
       ) {
@@ -575,57 +615,25 @@ export async function upsertAssessment(data: UpsertAssessmentInput) {
     }
 
     // Enforce pre-exam edit lock for ongoing or already-attempted coding assessments
-    if (assessmentId) {
-      const existing = await db.query.exams.findFirst({
-        where: eq(exams.id, assessmentId),
-        with: {
-          groups: true,
-        },
+    if (isLockedCodingAssessment && existing) {
+      const prevStrategyStr = JSON.stringify({
+        strategyType: existing.strategyType,
+        strategyConfig: existing.strategyConfig,
+        gradingStrategy: existing.gradingStrategy,
+        gradingConfig: existing.gradingConfig,
+      });
+      const nextStrategyStr = JSON.stringify({
+        strategyType: effectiveStrategyType,
+        strategyConfig: effectiveStrategyConfig,
+        gradingStrategy: effectiveGradingStrategy,
+        gradingConfig: effectiveGradingConfig,
       });
 
-      if (!existing) {
-        return { success: false, error: "Assessment not found" };
-      }
-
-      if (existing.assessmentType === "coding_assessment") {
-        const now = new Date();
-        const isGloballyOngoing =
-          now >= existing.startTime && now <= existing.endTime;
-        const hasActiveSlot = existing.groups.some((g) => {
-          const s = g.startTime ?? existing.startTime;
-          const e = g.endTime ?? existing.endTime;
-          return Boolean(s && e && now >= s && now <= e);
-        });
-        const [attemptRow] = await db
-          .select({ count: sql<number>`count(*)` })
-          .from(examAssignments)
-          .where(eq(examAssignments.examId, assessmentId));
-        const hasAttempts = (Number(attemptRow?.count) || 0) > 0;
-
-        if (isGloballyOngoing || hasActiveSlot || hasAttempts) {
-          const prevStrategyStr = JSON.stringify({
-            strategyType: existing.strategyType,
-            strategyConfig: existing.strategyConfig,
-            gradingStrategy: existing.gradingStrategy,
-            gradingConfig: existing.gradingConfig,
-          });
-          const nextStrategyStr = JSON.stringify({
-            strategyType: effectiveStrategyType,
-            strategyConfig: effectiveStrategyConfig,
-            gradingStrategy: effectiveGradingStrategy,
-            gradingConfig: effectiveGradingConfig,
-          });
-
-          if (prevStrategyStr !== nextStrategyStr) {
-            return {
-              success: false,
-              error:
-                isGloballyOngoing || hasActiveSlot
-                  ? "Parts cannot be modified while the coding assessment is ongoing."
-                  : "Parts cannot be modified after students have already started this assessment.",
-            };
-          }
-        }
+      if (prevStrategyStr !== nextStrategyStr) {
+        return {
+          success: false,
+          error: lockReasonMessage,
+        };
       }
     }
 
@@ -654,10 +662,6 @@ export async function upsertAssessment(data: UpsertAssessmentInput) {
           updatedAt: new Date(),
         })
         .where(eq(exams.id, assessmentId));
-
-      await db
-        .delete(examCollections)
-        .where(eq(examCollections.examId, assessmentId));
     } else {
       const [newExam] = await db
         .insert(exams)
@@ -673,34 +677,36 @@ export async function upsertAssessment(data: UpsertAssessmentInput) {
       return { success: false, error: "Failed to save assessment" };
     }
 
-    // Always clear old collection links first (for updates)
-    await db
-      .delete(examCollections)
-      .where(eq(examCollections.examId, assessmentId));
+    // Sync collection links unless this is a locked coding assessment whose strategy did not change
+    if (!isLockedCodingAssessment) {
+      await db
+        .delete(examCollections)
+        .where(eq(examCollections.examId, assessmentId));
 
-    // Save deduplicated collection links if present
-    if (
-      effectiveStrategyConfig &&
-      "collectionIds" in effectiveStrategyConfig &&
-      Array.isArray(effectiveStrategyConfig.collectionIds)
-    ) {
-      const uniqueCollectionIds = Array.from(
-        new Set(
-          effectiveStrategyConfig.collectionIds.filter(
-            (id): id is string => typeof id === "string" && Boolean(id.trim()),
+      // Save deduplicated collection links if present
+      if (
+        effectiveStrategyConfig &&
+        "collectionIds" in effectiveStrategyConfig &&
+        Array.isArray(effectiveStrategyConfig.collectionIds)
+      ) {
+        const uniqueCollectionIds = Array.from(
+          new Set(
+            effectiveStrategyConfig.collectionIds.filter(
+              (id): id is string => typeof id === "string" && Boolean(id.trim()),
+            ),
           ),
-        ),
-      );
-      if (uniqueCollectionIds.length > 0) {
-        await db
-          .insert(examCollections)
-          .values(
-            uniqueCollectionIds.map((colId) => ({
-              examId: assessmentId!,
-              collectionId: colId,
-            })),
-          )
-          .onConflictDoNothing();
+        );
+        if (uniqueCollectionIds.length > 0) {
+          await db
+            .insert(examCollections)
+            .values(
+              uniqueCollectionIds.map((colId) => ({
+                examId: assessmentId!,
+                collectionId: colId,
+              })),
+            )
+            .onConflictDoNothing();
+        }
       }
     }
 

@@ -1840,6 +1840,43 @@ function AssessmentFormDialog({
         );
         return;
       }
+
+      if (partsLocked && initial) {
+        try {
+          setSubmitting(true);
+          const payload: UpsertAssessmentInput = {
+            id: initial.id,
+            title: title.trim(),
+            description: description.trim() || null,
+            assessmentType: category,
+            labId: selectedLabId || null,
+            durationMinutes: Number(durationMinutes) || 60,
+            startTime: startTimeInput ? new Date(startTimeInput) : null,
+            endTime: endTimeInput ? new Date(endTimeInput) : null,
+            requiresPin: false,
+            requireShieldIt,
+            strategyType: initial.strategyType,
+            strategyConfig: initial.strategyConfig,
+            gradingStrategy: initial.gradingStrategy,
+            gradingConfig: initial.gradingConfig,
+            groupAssignments,
+          };
+
+          const res = await upsertAssessment(payload);
+          if (res.success) {
+            toast.success("Coding Assessment updated successfully");
+            onSaved();
+          } else {
+            toast.error(res.error || "Failed to save assessment");
+          }
+        } catch (err: any) {
+          toast.error(err.message || "Failed to save assessment");
+        } finally {
+          setSubmitting(false);
+        }
+        return;
+      }
+
       const validation = validateCodingAssessmentParts(codingParts);
       if (!validation.valid) {
         toast.error(validation.error);

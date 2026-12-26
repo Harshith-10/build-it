@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { db } from "@/db";
@@ -9,7 +9,10 @@ import { examAssignments, submissions } from "@/db/schema/assignments";
 import { questions, testCases } from "@/db/schema/questions";
 import { auth } from "@/lib/auth";
 import { buildExamTimingSnapshot } from "@/lib/exam";
-import { calculateMultiPartScore } from "@/lib/coding-parts";
+import {
+  calculateMultiPartScore,
+  computeQuestionScoreRatios,
+} from "@/lib/coding-parts";
 import { calculateGradingScore } from "@/lib/grading";
 import {
   executeCode,
@@ -123,6 +126,31 @@ export async function submitQuestion(
       };
     }
 
+    const assignedQuestionIds = Array.isArray(assignment.assignedQuestionIds)
+      ? (assignment.assignedQuestionIds as string[])
+      : [];
+    const assignedPartQuestionIds =
+      Array.isArray(assignment.assignedParts) &&
+      assignment.assignedParts.length > 0
+        ? new Set(
+            assignment.assignedParts.flatMap((part) =>
+              part.questions.map((q) => q.questionId),
+            ),
+          )
+        : null;
+
+    const isAssignedQuestion =
+      assignedQuestionIds.includes(input.questionId) &&
+      (!assignedPartQuestionIds ||
+        assignedPartQuestionIds.has(input.questionId));
+
+    if (!isAssignedQuestion) {
+      return {
+        success: false,
+        error: "Question is not assigned to this assessment attempt.",
+      };
+    }
+
     // 3. Fetch Hidden Test Cases
     const hiddenTestCases = await db.query.testCases.findMany({
       where: and(
@@ -208,8 +236,6 @@ export async function submitQuestion(
     });
 
     // 7. Calculate New Score based on Grading Strategy
-    const assignedQuestionIds = assignment.assignedQuestionIds as string[];
-
     // Fetch all submissions for these questions to calculate best status
     const allSubmissions = await db.query.submissions.findMany({
       where: eq(submissions.assignmentId, input.assignmentId),
@@ -222,32 +248,10 @@ export async function submitQuestion(
     });
 
     // Determine which questions are "passed" (fully solved) and calculate partial scores
-    const passedQuestionIds = new Set<string>();
-    const questionScores: Record<string, number> = {};
-
-    for (const qId of assignedQuestionIds) {
-      const qSubmissions = allSubmissions.filter((s) => s.questionId === qId);
-
-      // Determine fully passed status
-      const hasPassed = qSubmissions.some((s) => s.verdict === "passed");
-      if (hasPassed) {
-        passedQuestionIds.add(qId);
-        questionScores[qId] = 1; // 100%
-      } else {
-        // Calculate best partial score
-        // We find the max ratio of (testCasesPassed / totalTestCases) across all submissions
-        let maxRatio = 0;
-        for (const s of qSubmissions) {
-          if (s.totalTestCases && s.totalTestCases > 0) {
-            const ratio = (s.testCasesPassed || 0) / s.totalTestCases;
-            if (ratio > maxRatio) {
-              maxRatio = ratio;
-            }
-          }
-        }
-        questionScores[qId] = maxRatio;
-      }
-    }
+    const { passedQuestionIds, questionScores } = computeQuestionScoreRatios(
+      assignedQuestionIds,
+      allSubmissions,
+    );
 
     const gradingStrategy = assignment.exam.gradingStrategy;
     const gradingConfig = assignment.exam
@@ -290,12 +294,28 @@ export async function submitQuestion(
       });
     }
 
-    // Score is monotonically increasing - only update if new score is higher
-    if (newScore > (assignment.score || 0)) {
-      await db
-        .update(examAssignments)
-        .set({ score: newScore })
-        .where(eq(examAssignments.id, input.assignmentId));
+    // Score is monotonically increasing — update atomically in SQL to prevent race conditions
+    const [updatedAssignment] = await db
+      .update(examAssignments)
+      .set({ score: newScore })
+      .where(
+        and(
+          eq(examAssignments.id, input.assignmentId),
+          sql`COALESCE(${examAssignments.score}, 0) < ${newScore}`,
+        ),
+      )
+      .returning({ score: examAssignments.score });
+
+    let persistedScore = updatedAssignment?.score ?? undefined;
+    if (persistedScore === undefined) {
+      const currentRow = await db.query.examAssignments.findFirst({
+        where: eq(examAssignments.id, input.assignmentId),
+        columns: { score: true },
+      });
+      persistedScore = Math.max(
+        currentRow?.score ?? 0,
+        assignment.score ?? 0,
+      );
     }
 
     revalidatePath(`/exams/${assignment.examId}`);
@@ -303,7 +323,7 @@ export async function submitQuestion(
     return {
       success: true,
       verdict,
-      score: Math.max(newScore, assignment.score || 0),
+      score: persistedScore,
       testCasesPassed: passedCount,
       totalTestCases: gradingTestCases.length,
       details,

@@ -406,7 +406,7 @@ export function calculateMultiPartScoreBreakdown(
     return {
       partId: part.partId,
       title: part.title,
-      score: roundMarks(partScore),
+      score: Math.min(part.totalMarks, roundMarks(partScore)),
       totalMarks: part.totalMarks,
       attemptedCount,
       questionCount: part.questions.length,
@@ -433,10 +433,12 @@ export function calculateMultiPartScore(
       continue;
     }
 
+    let partScore = 0;
     for (const q of part.questions) {
       const ratio = questionScores[q.questionId] ?? 0;
-      total += q.maxMarks * ratio;
+      partScore += q.maxMarks * ratio;
     }
+    total += Math.min(part.totalMarks, roundMarks(partScore));
   }
 
   return roundMarks(total);
