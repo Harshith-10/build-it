@@ -446,59 +446,82 @@ export async function saveMcqAnswer({
     return { success: false, error: "Question not part of this attempt." };
   }
 
-  const [existingAnswer, questionRow] = await Promise.all([
-    db.query.mcqAttemptAnswers.findFirst({
+  const questionRow = await db.query.mcqQuestions.findFirst({
+    where: eq(mcqQuestions.id, questionId),
+    columns: { questionType: true },
+  });
+
+  return await db.transaction(async (tx) => {
+    const [lockedAttempt] = await tx
+      .select({
+        id: mcqAttempts.id,
+        status: mcqAttempts.status,
+        isTerminated: mcqAttempts.isTerminated,
+      })
+      .from(mcqAttempts)
+      .where(
+        and(
+          eq(mcqAttempts.id, attemptId),
+          eq(mcqAttempts.userId, session.user.id),
+        ),
+      )
+      .for("update");
+
+    if (!lockedAttempt) {
+      return { success: false, error: "Attempt not found." };
+    }
+    if (lockedAttempt.status === "completed" || lockedAttempt.isTerminated) {
+      return { success: false, error: "Exam already submitted." };
+    }
+
+    const existingAnswer = await tx.query.mcqAttemptAnswers.findFirst({
       where: and(
         eq(mcqAttemptAnswers.attemptId, attemptId),
         eq(mcqAttemptAnswers.questionId, questionId),
       ),
-    }),
-    db.query.mcqQuestions.findFirst({
-      where: eq(mcqQuestions.id, questionId),
-      columns: { questionType: true },
-    }),
-  ]);
+    });
 
-  let nextSelectedOptions: McqOptionKey[];
-  if (selectedOptions !== undefined) {
-    const sorted = sortMcqOptions(selectedOptions);
-    nextSelectedOptions =
-      questionRow?.questionType === "single" ? sorted.slice(0, 1) : sorted;
-  } else if (selectedOption !== undefined) {
-    nextSelectedOptions = selectedOption ? [selectedOption] : [];
-  } else {
-    nextSelectedOptions = normalizeMcqSelectedOptions(
-      existingAnswer?.selectedOptions,
-      existingAnswer?.selectedOption,
-    );
-  }
+    let nextSelectedOptions: McqOptionKey[];
+    if (selectedOptions !== undefined) {
+      const sorted = sortMcqOptions(selectedOptions);
+      nextSelectedOptions =
+        questionRow?.questionType === "single" ? sorted.slice(0, 1) : sorted;
+    } else if (selectedOption !== undefined) {
+      nextSelectedOptions = selectedOption ? [selectedOption] : [];
+    } else {
+      nextSelectedOptions = normalizeMcqSelectedOptions(
+        existingAnswer?.selectedOptions,
+        existingAnswer?.selectedOption,
+      );
+    }
 
-  const nextSelected = nextSelectedOptions[0] ?? null;
-  const nextMarked =
-    markedForReview !== undefined
-      ? markedForReview
-      : (existingAnswer?.markedForReview ?? false);
+    const nextSelected = nextSelectedOptions[0] ?? null;
+    const nextMarked =
+      markedForReview !== undefined
+        ? markedForReview
+        : (existingAnswer?.markedForReview ?? false);
 
-  await db
-    .insert(mcqAttemptAnswers)
-    .values({
-      attemptId,
-      questionId,
-      selectedOption: nextSelected,
-      selectedOptions: nextSelectedOptions,
-      markedForReview: nextMarked,
-    })
-    .onConflictDoUpdate({
-      target: [mcqAttemptAnswers.attemptId, mcqAttemptAnswers.questionId],
-      set: {
+    await tx
+      .insert(mcqAttemptAnswers)
+      .values({
+        attemptId,
+        questionId,
         selectedOption: nextSelected,
         selectedOptions: nextSelectedOptions,
         markedForReview: nextMarked,
-        updatedAt: new Date(),
-      },
-    });
+      })
+      .onConflictDoUpdate({
+        target: [mcqAttemptAnswers.attemptId, mcqAttemptAnswers.questionId],
+        set: {
+          selectedOption: nextSelected,
+          selectedOptions: nextSelectedOptions,
+          markedForReview: nextMarked,
+          updatedAt: new Date(),
+        },
+      });
 
-  return { success: true };
+    return { success: true };
+  });
 }
 
 export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
@@ -509,29 +532,98 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
     return null;
   }
 
-  const attempt = await db.query.mcqAttempts.findFirst({
-    where: and(
-      eq(mcqAttempts.id, attemptId),
-      eq(mcqAttempts.userId, session.user.id),
-    ),
-    with: {
-      exam: true,
-      answers: true,
-    },
-  });
+  return await db.transaction(async (tx) => {
+    const [lockedAttempt] = await tx
+      .select()
+      .from(mcqAttempts)
+      .where(
+        and(
+          eq(mcqAttempts.id, attemptId),
+          eq(mcqAttempts.userId, session.user.id),
+        ),
+      )
+      .for("update");
 
-  if (!attempt) return null;
-  if (attempt.status === "completed") {
-    return attempt;
-  }
+    if (!lockedAttempt) return null;
+    if (lockedAttempt.status === "completed") {
+      return lockedAttempt;
+    }
 
-  if (attempt.isTerminated) {
-    const [updated] = await db
+    if (lockedAttempt.isTerminated) {
+      const [updated] = await tx
+        .update(mcqAttempts)
+        .set({
+          status: "completed",
+          score: 0,
+          correctCount: 0,
+          completedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(mcqAttempts.id, attemptId),
+            eq(mcqAttempts.userId, session.user.id),
+            ne(mcqAttempts.status, "completed"),
+          ),
+        )
+        .returning();
+      return updated ?? lockedAttempt;
+    }
+
+    const [exam, answers] = await Promise.all([
+      tx.query.mcqExams.findFirst({
+        where: eq(mcqExams.id, lockedAttempt.examId),
+        columns: { marksPerQuestion: true },
+      }),
+      tx.query.mcqAttemptAnswers.findMany({
+        where: eq(mcqAttemptAnswers.attemptId, attemptId),
+      }),
+    ]);
+
+    const assignedIds = lockedAttempt.assignedQuestions.map(
+      (s) => s.questionId,
+    );
+    const questionRows =
+      assignedIds.length > 0
+        ? await tx.query.mcqQuestions.findMany({
+            where: inArray(mcqQuestions.id, assignedIds),
+            columns: { id: true, correctOption: true, correctOptions: true },
+          })
+        : [];
+
+    const marksPerQuestion = exam?.marksPerQuestion ?? 1;
+    const questionMap = new Map(questionRows.map((q) => [q.id, q]));
+    const answerMap = new Map(answers.map((a) => [a.questionId, a]));
+
+    let correctCount = 0;
+    let totalScore = 0;
+    for (const slot of lockedAttempt.assignedQuestions) {
+      const q = questionMap.get(slot.questionId);
+      if (!q) continue;
+      const ans = answerMap.get(slot.questionId);
+      const correctOptions = resolveCorrectOptions(q);
+      const selectedOptions = normalizeMcqSelectedOptions(
+        ans?.selectedOptions,
+        ans?.selectedOption,
+      );
+      const scored = scoreMcqQuestion({
+        selectedOptions,
+        correctOptions,
+        marksPerQuestion,
+      });
+      totalScore += scored.earnedMarks;
+      if (scored.isFullyCorrect) {
+        correctCount += 1;
+      }
+    }
+
+    const score = Number(totalScore.toFixed(2));
+
+    const [updated] = await tx
       .update(mcqAttempts)
       .set({
         status: "completed",
-        score: 0,
-        correctCount: 0,
+        correctCount,
+        score,
         completedAt: new Date(),
       })
       .where(
@@ -542,79 +634,9 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
         ),
       )
       .returning();
-    if (updated) return updated;
-    return (
-      (await db.query.mcqAttempts.findFirst({
-        where: and(
-          eq(mcqAttempts.id, attemptId),
-          eq(mcqAttempts.userId, session.user.id),
-        ),
-      })) ?? null
-    );
-  }
 
-  const assignedIds = attempt.assignedQuestions.map((s) => s.questionId);
-  const questionRows =
-    assignedIds.length > 0
-      ? await db.query.mcqQuestions.findMany({
-          where: inArray(mcqQuestions.id, assignedIds),
-          columns: { id: true, correctOption: true, correctOptions: true },
-        })
-      : [];
-
-  const questionMap = new Map(questionRows.map((q) => [q.id, q]));
-  const answerMap = new Map(attempt.answers.map((a) => [a.questionId, a]));
-
-  let correctCount = 0;
-  let totalScore = 0;
-  for (const slot of attempt.assignedQuestions) {
-    const q = questionMap.get(slot.questionId);
-    if (!q) continue;
-    const ans = answerMap.get(slot.questionId);
-    const correctOptions = resolveCorrectOptions(q);
-    const selectedOptions = normalizeMcqSelectedOptions(
-      ans?.selectedOptions,
-      ans?.selectedOption,
-    );
-    const scored = scoreMcqQuestion({
-      selectedOptions,
-      correctOptions,
-      marksPerQuestion: attempt.exam.marksPerQuestion,
-    });
-    totalScore += scored.earnedMarks;
-    if (scored.isFullyCorrect) {
-      correctCount += 1;
-    }
-  }
-
-  const score = Number(totalScore.toFixed(2));
-
-  const [updated] = await db
-    .update(mcqAttempts)
-    .set({
-      status: "completed",
-      correctCount,
-      score,
-      completedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(mcqAttempts.id, attemptId),
-        eq(mcqAttempts.userId, session.user.id),
-        ne(mcqAttempts.status, "completed"),
-      ),
-    )
-    .returning();
-
-  if (updated) return updated;
-  return (
-    (await db.query.mcqAttempts.findFirst({
-      where: and(
-        eq(mcqAttempts.id, attemptId),
-        eq(mcqAttempts.userId, session.user.id),
-      ),
-    })) ?? null
-  );
+    return updated ?? lockedAttempt;
+  });
 }
 
 export async function finishMcqAttempt({
