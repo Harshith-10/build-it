@@ -22,7 +22,14 @@ export const mcqShuffleModeEnum = pgEnum("mcq_shuffle_mode", [
   "none",
 ]);
 
-export const mcqOptionKeyEnum = pgEnum("mcq_option_key", ["A", "B", "C", "D"]);
+export const mcqOptionKeyEnum = pgEnum("mcq_option_key", [
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F",
+]);
 
 export const mcqAttemptStatusEnum = pgEnum("mcq_attempt_status", [
   "not_started",
@@ -30,8 +37,17 @@ export const mcqAttemptStatusEnum = pgEnum("mcq_attempt_status", [
   "completed",
 ]);
 
-export type McqOptionKey = "A" | "B" | "C" | "D";
+export type McqOptionKey = "A" | "B" | "C" | "D" | "E" | "F";
 export type McqQuestionType = "single" | "multi";
+export type McqDifficulty = "easy" | "medium" | "hard";
+export type McqStrategyType = "random_n" | "difficulty_mix";
+
+export interface McqStrategyConfig {
+  count?: number;
+  easy?: number;
+  medium?: number;
+  hard?: number;
+}
 
 export interface McqAssignedQuestionSlot {
   questionId: string;
@@ -52,9 +68,15 @@ export const mcqExams = pgTable("mcq_exams", {
   endTime: timestamp("end_time").notNull(),
   durationMinutes: integer("duration_minutes").notNull(),
   timePerQuestionMinutes: doublePrecision("time_per_question_minutes"),
+  strategyType: text("strategy_type")
+    .$type<McqStrategyType>()
+    .default("random_n")
+    .notNull(),
+  strategyConfig: jsonb("strategy_config").$type<McqStrategyConfig>(),
   questionCount: integer("question_count").notNull(),
   marksPerQuestion: doublePrecision("marks_per_question").default(1).notNull(),
   shuffleMode: mcqShuffleModeEnum("shuffle_mode").default("both").notNull(),
+  requireShieldIt: boolean("require_shieldit").default(true).notNull(),
   attendancePosted: boolean("attendance_posted").default(false).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at")
@@ -68,12 +90,21 @@ export const mcqQuestions = pgTable("mcq_questions", {
   examId: uuid("exam_id")
     .notNull()
     .references(() => mcqExams.id, { onDelete: "cascade" }),
+  groupId: uuid("group_id").references(() => userGroups.id, {
+    onDelete: "cascade",
+  }),
   questionOrder: integer("question_order").notNull(),
   questionText: text("question_text").notNull(),
   optionA: text("option_a").notNull(),
   optionB: text("option_b").notNull(),
   optionC: text("option_c").notNull(),
   optionD: text("option_d").notNull(),
+  optionE: text("option_e"),
+  optionF: text("option_f"),
+  difficulty: text("difficulty")
+    .$type<McqDifficulty>()
+    .default("medium")
+    .notNull(),
   questionType: text("question_type")
     .$type<McqQuestionType>()
     .default("single")
@@ -98,6 +129,7 @@ export const mcqExamGroups = pgTable(
       .references(() => userGroups.id, { onDelete: "cascade" }),
     startTime: timestamp("start_time"),
     endTime: timestamp("end_time"),
+    attendancePosted: boolean("attendance_posted").default(false).notNull(),
     assignedAt: timestamp("assigned_at").defaultNow().notNull(),
   },
   (t) => [unique().on(t.examId, t.groupId)],
@@ -128,13 +160,16 @@ export const mcqExamAttendance = pgTable(
     examId: uuid("exam_id")
       .notNull()
       .references(() => mcqExams.id, { onDelete: "cascade" }),
+    groupId: uuid("group_id").references(() => userGroups.id, {
+      onDelete: "cascade",
+    }),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     present: boolean("present").default(false).notNull(),
     markedAt: timestamp("marked_at").defaultNow().notNull(),
   },
-  (t) => [unique().on(t.examId, t.userId)],
+  (t) => [unique().on(t.examId, t.groupId, t.userId)],
 );
 
 export const mcqAttempts = pgTable(
@@ -215,6 +250,10 @@ export const mcqQuestionsRelations = relations(mcqQuestions, ({ one }) => ({
     fields: [mcqQuestions.examId],
     references: [mcqExams.id],
   }),
+  group: one(userGroups, {
+    fields: [mcqQuestions.groupId],
+    references: [userGroups.id],
+  }),
 }));
 
 export const mcqExamGroupsRelations = relations(mcqExamGroups, ({ one }) => ({
@@ -252,6 +291,10 @@ export const mcqExamAttendanceRelations = relations(
     exam: one(mcqExams, {
       fields: [mcqExamAttendance.examId],
       references: [mcqExams.id],
+    }),
+    group: one(userGroups, {
+      fields: [mcqExamAttendance.groupId],
+      references: [userGroups.id],
     }),
     user: one(user, {
       fields: [mcqExamAttendance.userId],

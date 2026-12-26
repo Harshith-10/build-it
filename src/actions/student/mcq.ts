@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -27,8 +27,33 @@ import {
   scoreMcqQuestion,
   sortMcqOptions,
 } from "@/lib/mcq";
+import {
+  generateShieldItChallenge,
+  type ShieldItSignaturePayload,
+  verifyShieldItSignature,
+} from "@/lib/shieldit/shieldit-verifier";
 
 const MAX_MALPRACTICE_LIMIT = 3;
+
+export async function getShieldItMcqChallenge(examId?: string): Promise<
+  | { success: true; userId: string; nonce: string; timestamp: number }
+  | { success: false; error: string }
+> {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+
+  if (!session?.user) {
+    return { success: false, error: "Unauthorized" };
+  }
+
+  const challenge = await generateShieldItChallenge(session.user.id, examId);
+  return {
+    success: true,
+    userId: session.user.id,
+    ...challenge,
+  };
+}
 
 async function requireStudentSession() {
   const session = await auth.api.getSession({
@@ -78,6 +103,8 @@ export async function resolveStudentMcqWindow(examId: string, userId: string) {
     exam,
     effectiveStart,
     effectiveEnd,
+    targetGroupId: targetSlot.groupId,
+    attendancePosted: targetSlot.attendancePosted,
     matchingGroups,
   };
 }
@@ -132,7 +159,6 @@ export async function getStudentMcqExams() {
   ]);
 
   const attemptMap = new Map(userAttempts.map((a) => [a.examId, a]));
-  const attendanceMap = new Map(attendanceRows.map((a) => [a.examId, a]));
   const now = new Date();
 
   return examsList.map((exam) => {
@@ -147,9 +173,13 @@ export async function getStudentMcqExams() {
     const status = deriveMcqExamStatus(effectiveStart, effectiveEnd, now);
 
     const attempt = attemptMap.get(exam.id);
-    const attendance = attendanceMap.get(exam.id);
+    const attendance =
+      attendanceRows.find(
+        (a) => a.examId === exam.id && a.groupId === targetSlot?.groupId,
+      ) ?? attendanceRows.find((a) => a.examId === exam.id && a.groupId === null);
     const attendanceLocked =
-      exam.attendancePosted && Boolean(attendance && !attendance.present);
+      Boolean(targetSlot?.attendancePosted) &&
+      Boolean(attendance && !attendance.present);
 
     return {
       id: exam.id,
@@ -173,7 +203,28 @@ export async function getStudentMcqExams() {
   });
 }
 
-export async function initializeMcqAttempt(examId: string): Promise<{
+export async function getStudentMcqSectionAttendance(
+  examId: string,
+  userId: string,
+  groupId: string,
+) {
+  const rows = await db.query.mcqExamAttendance.findMany({
+    where: and(
+      eq(mcqExamAttendance.examId, examId),
+      eq(mcqExamAttendance.userId, userId),
+      or(
+        eq(mcqExamAttendance.groupId, groupId),
+        isNull(mcqExamAttendance.groupId),
+      ),
+    ),
+  });
+  return rows.find((r) => r.groupId === groupId) ?? rows[0] ?? null;
+}
+
+export async function initializeMcqAttempt(
+  examId: string,
+  shielditPayload?: ShieldItSignaturePayload | null,
+): Promise<{
   success: boolean;
   attemptId?: string;
   alreadyCompleted?: boolean;
@@ -199,13 +250,40 @@ export async function initializeMcqAttempt(examId: string): Promise<{
 
   const { exam, effectiveStart, effectiveEnd } = resolved;
 
-  if (exam.attendancePosted) {
-    const attendance = await db.query.mcqExamAttendance.findFirst({
-      where: and(
-        eq(mcqExamAttendance.examId, examId),
-        eq(mcqExamAttendance.userId, userId),
-      ),
-    });
+  const isMasterEnabled = process.env.NEXT_PUBLIC_ENABLE_SHIELDIT !== "false";
+  const isShieldItRequired =
+    isMasterEnabled && (exam.requireShieldIt ?? true);
+  const isShieldItHmacRequired = process.env.REQUIRE_SHIELDIT_HMAC !== "false";
+
+  if (isShieldItRequired && (isShieldItHmacRequired || shielditPayload)) {
+    if (!shielditPayload) {
+      return {
+        success: false,
+        error:
+          "ShieldIt Proctor Verification Required: Please ensure the official ShieldIt extension is active.",
+      };
+    }
+    const verification = await verifyShieldItSignature(
+      userId,
+      examId,
+      shielditPayload,
+    );
+    if (!verification.valid) {
+      return {
+        success: false,
+        error:
+          verification.reason ||
+          "ShieldIt security verification failed: Unofficial or tampered extension detected.",
+      };
+    }
+  }
+
+  if (resolved.attendancePosted) {
+    const attendance = await getStudentMcqSectionAttendance(
+      examId,
+      userId,
+      resolved.targetGroupId,
+    );
     if (attendance && !attendance.present) {
       return {
         success: false,
@@ -239,15 +317,42 @@ export async function initializeMcqAttempt(examId: string): Promise<{
     return { success: false, error: "This exam window has already ended." };
   }
 
-  const pool = await db.query.mcqQuestions.findMany({
-    where: eq(mcqQuestions.examId, examId),
-    columns: {
-      id: true,
-      questionOrder: true,
-      questionType: true,
-      correctOptions: true,
-    },
-  });
+  const sectionPool = resolved.targetGroupId
+    ? await db.query.mcqQuestions.findMany({
+        where: and(
+          eq(mcqQuestions.examId, examId),
+          eq(mcqQuestions.groupId, resolved.targetGroupId),
+        ),
+        columns: {
+          id: true,
+          questionOrder: true,
+          questionType: true,
+          correctOptions: true,
+          difficulty: true,
+          optionE: true,
+          optionF: true,
+        },
+      })
+    : [];
+
+  const pool =
+    sectionPool.length > 0
+      ? sectionPool
+      : await db.query.mcqQuestions.findMany({
+          where: and(
+            eq(mcqQuestions.examId, examId),
+            isNull(mcqQuestions.groupId),
+          ),
+          columns: {
+            id: true,
+            questionOrder: true,
+            questionType: true,
+            correctOptions: true,
+            difficulty: true,
+            optionE: true,
+            optionF: true,
+          },
+        });
 
   if (pool.length === 0) {
     return {
@@ -260,6 +365,8 @@ export async function initializeMcqAttempt(examId: string): Promise<{
     pool,
     exam.questionCount,
     exam.shuffleMode as McqShuffleMode,
+    exam.strategyType,
+    exam.strategyConfig,
   );
 
   const [created] = await db
@@ -301,7 +408,7 @@ export async function saveMcqAnswer({
     where: eq(mcqAttempts.id, attemptId),
     with: {
       exam: {
-        columns: { durationMinutes: true },
+        columns: { durationMinutes: true, endTime: true },
       },
     },
   });
@@ -313,12 +420,23 @@ export async function saveMcqAnswer({
     return { success: false, error: "Exam already submitted." };
   }
 
+  const resolvedWindow = await resolveStudentMcqWindow(
+    attempt.examId,
+    session.user.id,
+  );
   const timing = buildMcqTimingSnapshot({
     startedAt: attempt.startedAt,
     durationMinutes: attempt.exam.durationMinutes,
+    windowEndTime: resolvedWindow?.effectiveEnd ?? attempt.exam.endTime,
   });
-  if (timing?.phase === "expired") {
-    return { success: false, error: "Exam time has expired." };
+  if (!timing || timing.phase !== "before_deadline") {
+    return {
+      success: false,
+      error:
+        timing?.phase === "grace_window"
+          ? "Exam time has ended. Submitting your recorded answers..."
+          : "Exam time has expired.",
+    };
   }
 
   const validSlot = attempt.assignedQuestions.some(
@@ -328,59 +446,82 @@ export async function saveMcqAnswer({
     return { success: false, error: "Question not part of this attempt." };
   }
 
-  const [existingAnswer, questionRow] = await Promise.all([
-    db.query.mcqAttemptAnswers.findFirst({
+  const questionRow = await db.query.mcqQuestions.findFirst({
+    where: eq(mcqQuestions.id, questionId),
+    columns: { questionType: true },
+  });
+
+  return await db.transaction(async (tx) => {
+    const [lockedAttempt] = await tx
+      .select({
+        id: mcqAttempts.id,
+        status: mcqAttempts.status,
+        isTerminated: mcqAttempts.isTerminated,
+      })
+      .from(mcqAttempts)
+      .where(
+        and(
+          eq(mcqAttempts.id, attemptId),
+          eq(mcqAttempts.userId, session.user.id),
+        ),
+      )
+      .for("update");
+
+    if (!lockedAttempt) {
+      return { success: false, error: "Attempt not found." };
+    }
+    if (lockedAttempt.status === "completed" || lockedAttempt.isTerminated) {
+      return { success: false, error: "Exam already submitted." };
+    }
+
+    const existingAnswer = await tx.query.mcqAttemptAnswers.findFirst({
       where: and(
         eq(mcqAttemptAnswers.attemptId, attemptId),
         eq(mcqAttemptAnswers.questionId, questionId),
       ),
-    }),
-    db.query.mcqQuestions.findFirst({
-      where: eq(mcqQuestions.id, questionId),
-      columns: { questionType: true },
-    }),
-  ]);
+    });
 
-  let nextSelectedOptions: McqOptionKey[];
-  if (selectedOptions !== undefined) {
-    const sorted = sortMcqOptions(selectedOptions);
-    nextSelectedOptions =
-      questionRow?.questionType === "single" ? sorted.slice(0, 1) : sorted;
-  } else if (selectedOption !== undefined) {
-    nextSelectedOptions = selectedOption ? [selectedOption] : [];
-  } else {
-    nextSelectedOptions = normalizeMcqSelectedOptions(
-      existingAnswer?.selectedOptions,
-      existingAnswer?.selectedOption,
-    );
-  }
+    let nextSelectedOptions: McqOptionKey[];
+    if (selectedOptions !== undefined) {
+      const sorted = sortMcqOptions(selectedOptions);
+      nextSelectedOptions =
+        questionRow?.questionType === "single" ? sorted.slice(0, 1) : sorted;
+    } else if (selectedOption !== undefined) {
+      nextSelectedOptions = selectedOption ? [selectedOption] : [];
+    } else {
+      nextSelectedOptions = normalizeMcqSelectedOptions(
+        existingAnswer?.selectedOptions,
+        existingAnswer?.selectedOption,
+      );
+    }
 
-  const nextSelected = nextSelectedOptions[0] ?? null;
-  const nextMarked =
-    markedForReview !== undefined
-      ? markedForReview
-      : (existingAnswer?.markedForReview ?? false);
+    const nextSelected = nextSelectedOptions[0] ?? null;
+    const nextMarked =
+      markedForReview !== undefined
+        ? markedForReview
+        : (existingAnswer?.markedForReview ?? false);
 
-  await db
-    .insert(mcqAttemptAnswers)
-    .values({
-      attemptId,
-      questionId,
-      selectedOption: nextSelected,
-      selectedOptions: nextSelectedOptions,
-      markedForReview: nextMarked,
-    })
-    .onConflictDoUpdate({
-      target: [mcqAttemptAnswers.attemptId, mcqAttemptAnswers.questionId],
-      set: {
+    await tx
+      .insert(mcqAttemptAnswers)
+      .values({
+        attemptId,
+        questionId,
         selectedOption: nextSelected,
         selectedOptions: nextSelectedOptions,
         markedForReview: nextMarked,
-        updatedAt: new Date(),
-      },
-    });
+      })
+      .onConflictDoUpdate({
+        target: [mcqAttemptAnswers.attemptId, mcqAttemptAnswers.questionId],
+        set: {
+          selectedOption: nextSelected,
+          selectedOptions: nextSelectedOptions,
+          markedForReview: nextMarked,
+          updatedAt: new Date(),
+        },
+      });
 
-  return { success: true };
+    return { success: true };
+  });
 }
 
 export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
@@ -391,29 +532,98 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
     return null;
   }
 
-  const attempt = await db.query.mcqAttempts.findFirst({
-    where: and(
-      eq(mcqAttempts.id, attemptId),
-      eq(mcqAttempts.userId, session.user.id),
-    ),
-    with: {
-      exam: true,
-      answers: true,
-    },
-  });
+  return await db.transaction(async (tx) => {
+    const [lockedAttempt] = await tx
+      .select()
+      .from(mcqAttempts)
+      .where(
+        and(
+          eq(mcqAttempts.id, attemptId),
+          eq(mcqAttempts.userId, session.user.id),
+        ),
+      )
+      .for("update");
 
-  if (!attempt) return null;
-  if (attempt.status === "completed") {
-    return attempt;
-  }
+    if (!lockedAttempt) return null;
+    if (lockedAttempt.status === "completed") {
+      return lockedAttempt;
+    }
 
-  if (attempt.isTerminated) {
-    const [updated] = await db
+    if (lockedAttempt.isTerminated) {
+      const [updated] = await tx
+        .update(mcqAttempts)
+        .set({
+          status: "completed",
+          score: 0,
+          correctCount: 0,
+          completedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(mcqAttempts.id, attemptId),
+            eq(mcqAttempts.userId, session.user.id),
+            ne(mcqAttempts.status, "completed"),
+          ),
+        )
+        .returning();
+      return updated ?? lockedAttempt;
+    }
+
+    const [exam, answers] = await Promise.all([
+      tx.query.mcqExams.findFirst({
+        where: eq(mcqExams.id, lockedAttempt.examId),
+        columns: { marksPerQuestion: true },
+      }),
+      tx.query.mcqAttemptAnswers.findMany({
+        where: eq(mcqAttemptAnswers.attemptId, attemptId),
+      }),
+    ]);
+
+    const assignedIds = lockedAttempt.assignedQuestions.map(
+      (s) => s.questionId,
+    );
+    const questionRows =
+      assignedIds.length > 0
+        ? await tx.query.mcqQuestions.findMany({
+            where: inArray(mcqQuestions.id, assignedIds),
+            columns: { id: true, correctOption: true, correctOptions: true },
+          })
+        : [];
+
+    const marksPerQuestion = exam?.marksPerQuestion ?? 1;
+    const questionMap = new Map(questionRows.map((q) => [q.id, q]));
+    const answerMap = new Map(answers.map((a) => [a.questionId, a]));
+
+    let correctCount = 0;
+    let totalScore = 0;
+    for (const slot of lockedAttempt.assignedQuestions) {
+      const q = questionMap.get(slot.questionId);
+      if (!q) continue;
+      const ans = answerMap.get(slot.questionId);
+      const correctOptions = resolveCorrectOptions(q);
+      const selectedOptions = normalizeMcqSelectedOptions(
+        ans?.selectedOptions,
+        ans?.selectedOption,
+      );
+      const scored = scoreMcqQuestion({
+        selectedOptions,
+        correctOptions,
+        marksPerQuestion,
+      });
+      totalScore += scored.earnedMarks;
+      if (scored.isFullyCorrect) {
+        correctCount += 1;
+      }
+    }
+
+    const score = Number(totalScore.toFixed(2));
+
+    const [updated] = await tx
       .update(mcqAttempts)
       .set({
         status: "completed",
-        score: 0,
-        correctCount: 0,
+        correctCount,
+        score,
         completedAt: new Date(),
       })
       .where(
@@ -424,79 +634,9 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
         ),
       )
       .returning();
-    if (updated) return updated;
-    return (
-      (await db.query.mcqAttempts.findFirst({
-        where: and(
-          eq(mcqAttempts.id, attemptId),
-          eq(mcqAttempts.userId, session.user.id),
-        ),
-      })) ?? null
-    );
-  }
 
-  const assignedIds = attempt.assignedQuestions.map((s) => s.questionId);
-  const questionRows =
-    assignedIds.length > 0
-      ? await db.query.mcqQuestions.findMany({
-          where: inArray(mcqQuestions.id, assignedIds),
-          columns: { id: true, correctOption: true, correctOptions: true },
-        })
-      : [];
-
-  const questionMap = new Map(questionRows.map((q) => [q.id, q]));
-  const answerMap = new Map(attempt.answers.map((a) => [a.questionId, a]));
-
-  let correctCount = 0;
-  let totalScore = 0;
-  for (const slot of attempt.assignedQuestions) {
-    const q = questionMap.get(slot.questionId);
-    if (!q) continue;
-    const ans = answerMap.get(slot.questionId);
-    const correctOptions = resolveCorrectOptions(q);
-    const selectedOptions = normalizeMcqSelectedOptions(
-      ans?.selectedOptions,
-      ans?.selectedOption,
-    );
-    const scored = scoreMcqQuestion({
-      selectedOptions,
-      correctOptions,
-      marksPerQuestion: attempt.exam.marksPerQuestion,
-    });
-    totalScore += scored.earnedMarks;
-    if (scored.isFullyCorrect) {
-      correctCount += 1;
-    }
-  }
-
-  const score = Number(totalScore.toFixed(2));
-
-  const [updated] = await db
-    .update(mcqAttempts)
-    .set({
-      status: "completed",
-      correctCount,
-      score,
-      completedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(mcqAttempts.id, attemptId),
-        eq(mcqAttempts.userId, session.user.id),
-        ne(mcqAttempts.status, "completed"),
-      ),
-    )
-    .returning();
-
-  if (updated) return updated;
-  return (
-    (await db.query.mcqAttempts.findFirst({
-      where: and(
-        eq(mcqAttempts.id, attemptId),
-        eq(mcqAttempts.userId, session.user.id),
-      ),
-    })) ?? null
-  );
+    return updated ?? lockedAttempt;
+  });
 }
 
 export async function finishMcqAttempt({
@@ -570,9 +710,13 @@ export async function recordMcqMalpractice({
   if (attempt.status === "completed" || attempt.isTerminated) {
     return {
       success: true,
-      terminated: true,
-      warningsLeft: 0,
-      redirectPath: `/mcq/${attempt.examId}/results`,
+      terminated: attempt.isTerminated,
+      warningsLeft: attempt.isTerminated
+        ? 0
+        : Math.max(0, MAX_MALPRACTICE_LIMIT - attempt.malpracticeCount),
+      redirectPath: attempt.isTerminated
+        ? `/mcq/${attempt.examId}/results`
+        : undefined,
     };
   }
 
@@ -623,7 +767,15 @@ export async function recordMcqMalpractice({
       });
 
     if (!updated) {
-      return { alreadyDone: true as const };
+      const latest = await tx.query.mcqAttempts.findFirst({
+        where: eq(mcqAttempts.id, attemptId),
+        columns: { isTerminated: true, malpracticeCount: true },
+      });
+      return {
+        alreadyDone: true as const,
+        isTerminated: latest?.isTerminated ?? false,
+        malpracticeCount: latest?.malpracticeCount ?? attempt.malpracticeCount,
+      };
     }
 
     await tx.insert(mcqMalpracticeEvents).values({
@@ -643,9 +795,13 @@ export async function recordMcqMalpractice({
   if (result.alreadyDone) {
     return {
       success: true,
-      terminated: true,
-      warningsLeft: 0,
-      redirectPath: `/mcq/${attempt.examId}/results`,
+      terminated: result.isTerminated,
+      warningsLeft: result.isTerminated
+        ? 0
+        : Math.max(0, MAX_MALPRACTICE_LIMIT - result.malpracticeCount),
+      redirectPath: result.isTerminated
+        ? `/mcq/${attempt.examId}/results`
+        : undefined,
     };
   }
 
@@ -721,16 +877,19 @@ export async function checkMcqAttendanceStatus(attemptId: string) {
     return { locked: false };
   }
 
-  if (!attempt.exam.attendancePosted) {
+  const resolved = await resolveStudentMcqWindow(
+    attempt.exam.id,
+    session.user.id,
+  );
+  if (!resolved?.attendancePosted) {
     return { locked: false, examId: attempt.exam.id };
   }
 
-  const attendance = await db.query.mcqExamAttendance.findFirst({
-    where: and(
-      eq(mcqExamAttendance.examId, attempt.exam.id),
-      eq(mcqExamAttendance.userId, session.user.id),
-    ),
-  });
+  const attendance = await getStudentMcqSectionAttendance(
+    attempt.exam.id,
+    session.user.id,
+    resolved.targetGroupId,
+  );
 
   return {
     locked: Boolean(attendance && !attendance.present),
