@@ -11,7 +11,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { resolveAutoSubmitRetry } from "@/lib/exam";
 import { toast } from "sonner";
 import {
   checkMcqAttendanceStatus,
@@ -177,7 +178,17 @@ export function McqSessionShell({
   );
   const [isFinishing, setIsFinishing] = useState(false);
   const [hasAutoSubmitted, setHasAutoSubmitted] = useState(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoSubmitAttemptsRef = useRef(0);
   const [showSubmitDialog, setShowSubmitDialog] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setSyncedNowMs(Date.now() + serverOffsetMs);
@@ -220,40 +231,91 @@ export function McqSessionShell({
     };
   }, [attemptId, examId]);
 
+  const scheduleAutoSubmitRetry = useCallback(
+    (isEarlyRejection: boolean, remainingMs?: number) => {
+      const decision = resolveAutoSubmitRetry({
+        attemptNumber: autoSubmitAttemptsRef.current,
+        isEarlyRejection,
+        remainingMs,
+      });
+      autoSubmitAttemptsRef.current = decision.nextAttemptCount;
+      if (!decision.shouldRetry || decision.delayMs === null) return;
+
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+      }
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        setHasAutoSubmitted(false);
+      }, decision.delayMs);
+    },
+    [],
+  );
+
   const submitExam = useCallback(
     async (force = false) => {
       if (isFinishing) return;
+      if (force) {
+        autoSubmitAttemptsRef.current += 1;
+      }
       setIsFinishing(true);
       toast.info(
         force ? "Time's up! Submitting MCQ exam..." : "Submitting exam...",
       );
 
-      const res = await finishMcqAttempt({
-        attemptId,
-        source: force ? "auto" : "manual",
-      });
+      try {
+        const res = await finishMcqAttempt({
+          attemptId,
+          source: force ? "auto" : "manual",
+        });
 
-      if (res.success && res.redirectPath) {
-        if (typeof window !== "undefined") {
-          try {
-            window.sessionStorage.removeItem(timerStorageKey);
-            window.sessionStorage.removeItem(indexStorageKey);
-          } catch {
-            // Ignore storage errors
+        if (res.success && res.redirectPath) {
+          if (typeof window !== "undefined") {
+            try {
+              window.sessionStorage.removeItem(timerStorageKey);
+              window.sessionStorage.removeItem(indexStorageKey);
+            } catch {
+              // Ignore storage errors
+            }
           }
+          if (document.fullscreenElement) {
+            await document.exitFullscreen().catch(() => {});
+          }
+          toast.success("MCQ exam submitted successfully.");
+          router.push(res.redirectPath);
+          return;
         }
-        if (document.fullscreenElement) {
-          await document.exitFullscreen().catch(() => {});
+
+        if (res.timing) {
+          setTiming(res.timing);
+          setServerOffsetMs(res.timing.serverNowMs - Date.now());
+          setSyncedNowMs(res.timing.serverNowMs);
         }
-        toast.success("MCQ exam submitted successfully.");
-        router.push(res.redirectPath);
-      } else {
+
         toast.error(res.error || "Failed to submit exam");
         setIsFinishing(false);
-        if (force) setHasAutoSubmitted(false);
+        if (force) {
+          scheduleAutoSubmitRetry(
+            res.timing?.phase === "before_deadline",
+            res.timing?.remainingMs,
+          );
+        }
+      } catch {
+        toast.error("Network error while submitting exam. Retrying...");
+        setIsFinishing(false);
+        if (force) {
+          scheduleAutoSubmitRetry(false);
+        }
       }
     },
-    [attemptId, indexStorageKey, isFinishing, router, timerStorageKey],
+    [
+      attemptId,
+      indexStorageKey,
+      isFinishing,
+      router,
+      scheduleAutoSubmitRetry,
+      timerStorageKey,
+    ],
   );
 
   const hardDeadlineReached = syncedNowMs >= timing.deadlineMs;

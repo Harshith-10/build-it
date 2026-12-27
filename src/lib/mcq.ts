@@ -4,7 +4,11 @@ import type {
   McqOptionKey,
   McqQuestionType,
 } from "@/db/schema/mcq";
-import { EXAM_SUBMISSION_GRACE_MS, type ExamTimingSnapshot } from "@/lib/exam";
+import {
+  EXAM_SUBMISSION_GRACE_MS,
+  type ExamTimingSnapshot,
+  getExpiredAssignmentCompletedAt,
+} from "@/lib/exam";
 
 export function buildMcqTimingSnapshot({
   startedAt,
@@ -51,6 +55,47 @@ export function buildMcqTimingSnapshot({
           ? "grace_window"
           : "expired",
   };
+}
+
+/**
+ * Returns the effective completion timestamp if an `in_progress` MCQ attempt
+ * has passed its deadline (capped by `windowEndTime`) plus grace period, or
+ * `null` if the student may still be actively attempting the exam.
+ */
+export function getExpiredMcqAttemptCompletedAt({
+  startedAt,
+  durationMinutes,
+  windowEndTime,
+  now = new Date(),
+  graceMs = EXAM_SUBMISSION_GRACE_MS,
+}: {
+  startedAt: Date | string | number | null | undefined;
+  durationMinutes: number;
+  windowEndTime?: Date | string | number | null;
+  now?: Date;
+  graceMs?: number;
+}): Date | null {
+  if (startedAt) {
+    const timing = buildMcqTimingSnapshot({
+      startedAt,
+      durationMinutes,
+      windowEndTime,
+      now,
+      graceMs,
+    });
+    if (timing?.phase === "expired") {
+      return new Date(Math.min(timing.graceDeadlineMs, now.getTime()));
+    }
+    return null;
+  }
+
+  return getExpiredAssignmentCompletedAt({
+    startedAt: null,
+    durationMinutes,
+    fallbackEndTime: windowEndTime,
+    now,
+    graceMs,
+  });
 }
 
 export type McqShuffleMode =

@@ -22,6 +22,10 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { db } from "@/db";
 import { examAssignments, examGroups, userGroupMembers } from "@/db/schema";
 import { auth } from "@/lib/auth";
+import {
+  getExpiredAssignmentCompletedAt,
+  getLatestEffectiveEndTime,
+} from "@/lib/exam";
 import { LocalGreeting, NextExamBanner } from "./dashboard-live-widgets";
 
 // ── Page ──────────────────────────────────────────────────────────────────────
@@ -60,9 +64,9 @@ export default async function DashboardPage() {
   // ── Fetch assignment statuses ──────────────────────────────────────────────
   const assignments = await db.query.examAssignments.findMany({
     where: eq(examAssignments.userId, userId),
-    columns: { examId: true, status: true },
+    columns: { examId: true, status: true, startedAt: true },
   });
-  const assignmentMap = new Map(assignments.map((a) => [a.examId, a.status]));
+  const assignmentMap = new Map(assignments.map((a) => [a.examId, a]));
 
   // ── Compute exam statuses ──────────────────────────────────────────────────
   const examsWithStatus = allExams
@@ -76,12 +80,26 @@ export default async function DashboardPage() {
       if (now < effectiveStart) status = "upcoming";
       else if (now > effectiveEnd) status = "ended";
 
+      const assignment = assignmentMap.get(exam.id);
+      const fallbackEndTime = getLatestEffectiveEndTime(
+        exam.endTime,
+        exam.groups.map((g) => g.endTime),
+      );
+      const isAttemptExpired =
+        assignment?.status === "in_progress" &&
+        getExpiredAssignmentCompletedAt({
+          startedAt: assignment.startedAt,
+          durationMinutes: exam.durationMinutes,
+          fallbackEndTime,
+          now,
+        }) !== null;
+
       return {
         ...exam,
         effectiveStart,
         effectiveEnd,
         status,
-        isSubmitted: assignmentMap.get(exam.id) === "completed",
+        isSubmitted: assignment?.status === "completed" || isAttemptExpired,
       };
     });
 
@@ -94,7 +112,10 @@ export default async function DashboardPage() {
 
   // ── Next upcoming exam ─────────────────────────────────────────────────────
   const nextExam = examsWithStatus
-    .filter((e) => e.status === "upcoming" || e.status === "active")
+    .filter(
+      (e) =>
+        !e.isSubmitted && (e.status === "upcoming" || e.status === "active"),
+    )
     .sort((a, b) => a.effectiveStart.getTime() - b.effectiveStart.getTime())[0];
 
   // ── Recent activity (last 5 submitted exams) ───────────────────────────────

@@ -25,6 +25,10 @@ import {
   roundMarks,
 } from "@/lib/coding-parts";
 import {
+  getExpiredAssignmentCompletedAt,
+  getLatestEffectiveEndTime,
+} from "@/lib/exam";
+import {
   generateShieldItChallenge,
   verifyShieldItSignature,
   type ShieldItSignaturePayload,
@@ -75,7 +79,11 @@ export async function initializeExamSession(
   // 0. Optional / Configurable ShieldIt HMAC Handshake Verification
   const examRecord = await db.query.exams.findFirst({
     where: eq(exams.id, examId),
-    columns: { requireShieldIt: true },
+    columns: {
+      requireShieldIt: true,
+      durationMinutes: true,
+      endTime: true,
+    },
   });
   const isMasterEnabled = process.env.NEXT_PUBLIC_ENABLE_SHIELDIT !== "false";
   const isShieldItRequired = isMasterEnabled && (examRecord?.requireShieldIt ?? true);
@@ -119,6 +127,56 @@ export async function initializeExamSession(
           success: false,
           error: "You have already submitted this exam. You cannot restart it.",
         };
+      }
+
+      if (existingAssignment.status === "in_progress" && examRecord) {
+        let fallbackEndTime: Date | null = examRecord.endTime;
+
+        // Only resolve per-group slot overrides when `startedAt` is missing.
+        if (!existingAssignment.startedAt) {
+          const userMemberships = await db.query.userGroupMembers.findMany({
+            where: eq(userGroupMembers.userId, userId),
+            columns: { groupId: true },
+          });
+          const userGroupIds = userMemberships.map((m) => m.groupId);
+          if (userGroupIds.length > 0) {
+            const slots = await db.query.examGroups.findMany({
+              where: and(
+                eq(examGroups.examId, examId),
+                inArray(examGroups.groupId, userGroupIds),
+              ),
+              columns: { endTime: true },
+            });
+            fallbackEndTime = getLatestEffectiveEndTime(
+              examRecord.endTime,
+              slots.map((s) => s.endTime),
+            );
+          }
+        }
+
+        const completedAt = getExpiredAssignmentCompletedAt({
+          startedAt: existingAssignment.startedAt,
+          durationMinutes: examRecord.durationMinutes,
+          fallbackEndTime,
+        });
+        if (completedAt) {
+          await db
+            .update(examAssignments)
+            .set({
+              status: "completed",
+              completedAt,
+            })
+            .where(
+              and(
+                eq(examAssignments.id, existingAssignment.id),
+                eq(examAssignments.status, "in_progress"),
+              ),
+            );
+          return {
+            success: false,
+            error: "Your exam session has expired and has been closed.",
+          };
+        }
       }
 
       return {
