@@ -195,59 +195,8 @@ export async function submitQuestion(
       }
     }
 
-    // 6. Insert Submission
-    await db.insert(submissions).values({
-      assignmentId: input.assignmentId,
-      questionId: input.questionId,
-      language: input.language,
-      code: input.code,
-      verdict: verdict,
-      testCasesPassed: passedCount,
-      totalTestCases: gradingTestCases.length,
-    });
-
-    // 7. Calculate New Score based on Grading Strategy
+    // 6. Prepare grading metadata before acquiring the row lock.
     const assignedQuestionIds = assignment.assignedQuestionIds as string[];
-
-    // Fetch all submissions for these questions to calculate best status
-    const allSubmissions = await db.query.submissions.findMany({
-      where: eq(submissions.assignmentId, input.assignmentId),
-      columns: {
-        questionId: true,
-        testCasesPassed: true,
-        totalTestCases: true,
-        verdict: true,
-      },
-    });
-
-    // Determine which questions are "passed" (fully solved) and calculate partial scores
-    const passedQuestionIds = new Set<string>();
-    const questionScores: Record<string, number> = {};
-
-    for (const qId of assignedQuestionIds) {
-      const qSubmissions = allSubmissions.filter((s) => s.questionId === qId);
-
-      // Determine fully passed status
-      const hasPassed = qSubmissions.some((s) => s.verdict === "passed");
-      if (hasPassed) {
-        passedQuestionIds.add(qId);
-        questionScores[qId] = 1; // 100%
-      } else {
-        // Calculate best partial score
-        // We find the max ratio of (testCasesPassed / totalTestCases) across all submissions
-        let maxRatio = 0;
-        for (const s of qSubmissions) {
-          if (s.totalTestCases && s.totalTestCases > 0) {
-            const ratio = (s.testCasesPassed || 0) / s.totalTestCases;
-            if (ratio > maxRatio) {
-              maxRatio = ratio;
-            }
-          }
-        }
-        questionScores[qId] = maxRatio;
-      }
-    }
-
     const gradingStrategy = assignment.exam.gradingStrategy;
     const gradingConfig = assignment.exam
       .gradingConfig as GradingConfigMap[keyof GradingConfigMap];
@@ -266,20 +215,113 @@ export async function submitQuestion(
       });
     }
 
-    const newScore = calculateGradingScore({
-      strategy: gradingStrategy,
-      config: gradingConfig,
-      passedQuestionIds: Array.from(passedQuestionIds),
-      questionDifficulties,
-      questionScores,
+    // 7. Atomically verify the assignment is still active, save submission, and update score.
+    const savedResult = await db.transaction(async (tx) => {
+      const [lockedAssignment] = await tx
+        .select({
+          id: examAssignments.id,
+          status: examAssignments.status,
+          score: examAssignments.score,
+          isTerminated: examAssignments.isTerminated,
+        })
+        .from(examAssignments)
+        .where(
+          and(
+            eq(examAssignments.id, input.assignmentId),
+            eq(examAssignments.userId, session.user.id),
+          ),
+        )
+        .for("update");
+
+      if (
+        !lockedAssignment ||
+        lockedAssignment.status !== "in_progress" ||
+        lockedAssignment.isTerminated
+      ) {
+        return null;
+      }
+
+      await tx.insert(submissions).values({
+        assignmentId: input.assignmentId,
+        questionId: input.questionId,
+        language: input.language,
+        code: input.code,
+        verdict: verdict,
+        testCasesPassed: passedCount,
+        totalTestCases: gradingTestCases.length,
+      });
+
+      // Fetch all submissions for these questions to calculate best status
+      const allSubmissions = await tx
+        .select({
+          questionId: submissions.questionId,
+          testCasesPassed: submissions.testCasesPassed,
+          totalTestCases: submissions.totalTestCases,
+          verdict: submissions.verdict,
+        })
+        .from(submissions)
+        .where(eq(submissions.assignmentId, input.assignmentId));
+
+      // Determine which questions are "passed" (fully solved) and calculate partial scores
+      const passedQuestionIds = new Set<string>();
+      const questionScores: Record<string, number> = {};
+
+      for (const qId of assignedQuestionIds) {
+        const qSubmissions = allSubmissions.filter((s) => s.questionId === qId);
+
+        // Determine fully passed status
+        const hasPassed = qSubmissions.some((s) => s.verdict === "passed");
+        if (hasPassed) {
+          passedQuestionIds.add(qId);
+          questionScores[qId] = 1; // 100%
+        } else {
+          // Calculate best partial score
+          // We find the max ratio of (testCasesPassed / totalTestCases) across all submissions
+          let maxRatio = 0;
+          for (const s of qSubmissions) {
+            if (s.totalTestCases && s.totalTestCases > 0) {
+              const ratio = (s.testCasesPassed || 0) / s.totalTestCases;
+              if (ratio > maxRatio) {
+                maxRatio = ratio;
+              }
+            }
+          }
+          questionScores[qId] = maxRatio;
+        }
+      }
+
+      const newScore = calculateGradingScore({
+        strategy: gradingStrategy,
+        config: gradingConfig,
+        passedQuestionIds: Array.from(passedQuestionIds),
+        questionDifficulties,
+        questionScores,
+      });
+
+      const currentScore = lockedAssignment.score || 0;
+      // Score is monotonically increasing - only update if new score is higher
+      if (newScore > currentScore) {
+        await tx
+          .update(examAssignments)
+          .set({ score: newScore })
+          .where(
+            and(
+              eq(examAssignments.id, input.assignmentId),
+              eq(examAssignments.status, "in_progress"),
+            ),
+          );
+      }
+
+      return {
+        score: Math.max(newScore, currentScore),
+      };
     });
 
-    // Score is monotonically increasing - only update if new score is higher
-    if (newScore > (assignment.score || 0)) {
-      await db
-        .update(examAssignments)
-        .set({ score: newScore })
-        .where(eq(examAssignments.id, input.assignmentId));
+    if (!savedResult) {
+      return {
+        success: false,
+        error: "Exam is already completed",
+      };
     }
 
     revalidatePath(`/exams/${assignment.examId}`);
@@ -287,7 +329,7 @@ export async function submitQuestion(
     return {
       success: true,
       verdict,
-      score: Math.max(newScore, assignment.score || 0),
+      score: savedResult.score,
       testCasesPassed: passedCount,
       totalTestCases: gradingTestCases.length,
       details,
