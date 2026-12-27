@@ -231,16 +231,20 @@ export function McqSessionShell({
     };
   }, [attemptId, examId]);
 
-  const scheduleAutoSubmitRetry = useCallback(() => {
+  const scheduleAutoSubmitRetry = useCallback((isEarlyRejection: boolean) => {
     const decision = resolveAutoSubmitRetry({
       attemptNumber: autoSubmitAttemptsRef.current,
-      isEarlyRejection: false,
+      isEarlyRejection,
     });
     autoSubmitAttemptsRef.current = decision.nextAttemptCount;
     if (!decision.shouldRetry || decision.delayMs === null) return;
 
     if (retryTimerRef.current) {
       clearTimeout(retryTimerRef.current);
+    }
+    if (decision.delayMs === 0) {
+      setHasAutoSubmitted(false);
+      return;
     }
     retryTimerRef.current = setTimeout(() => {
       retryTimerRef.current = null;
@@ -282,16 +286,21 @@ export function McqSessionShell({
           return;
         }
 
+        if (res.timing) {
+          setTiming(res.timing);
+          setServerOffsetMs(res.timing.serverNowMs - Date.now());
+        }
+
         toast.error(res.error || "Failed to submit exam");
         setIsFinishing(false);
         if (force) {
-          scheduleAutoSubmitRetry();
+          scheduleAutoSubmitRetry(res.timing?.phase === "before_deadline");
         }
       } catch {
         toast.error("Network error while submitting exam. Retrying...");
         setIsFinishing(false);
         if (force) {
-          scheduleAutoSubmitRetry();
+          scheduleAutoSubmitRetry(false);
         }
       }
     },

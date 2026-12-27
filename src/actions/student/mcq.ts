@@ -17,6 +17,7 @@ import {
   mcqQuestions,
 } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
+import type { ExamTimingSnapshot } from "@/lib/exam";
 import {
   buildAssignedMcqSlots,
   buildMcqTimingSnapshot,
@@ -237,7 +238,7 @@ export async function initializeMcqAttempt(examId: string): Promise<{
         windowEndTime: effectiveEnd,
       });
       if (completedAt) {
-        await gradeAndFinalizeMcqAttempt(existing.id);
+        await gradeAndFinalizeMcqAttempt(existing.id, completedAt);
         return {
           success: true,
           alreadyCompleted: true,
@@ -336,7 +337,10 @@ export async function saveMcqAnswer({
     durationMinutes: attempt.exam.durationMinutes,
   });
   if (timing?.phase === "expired") {
-    await gradeAndFinalizeMcqAttempt(attemptId);
+    const expiredCompletedAt = new Date(
+      Math.min(timing.graceDeadlineMs, timing.serverNowMs),
+    );
+    await gradeAndFinalizeMcqAttempt(attemptId, expiredCompletedAt);
     return { success: false, error: "Exam time has expired." };
   }
 
@@ -402,7 +406,10 @@ export async function saveMcqAnswer({
   return { success: true };
 }
 
-export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
+export async function gradeAndFinalizeMcqAttempt(
+  attemptId: string,
+  completedAtOverride?: Date,
+) {
   const session = await auth.api.getSession({
     headers: await headers(),
   });
@@ -426,6 +433,8 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
     return attempt;
   }
 
+  const completedAt = completedAtOverride ?? new Date();
+
   if (attempt.isTerminated) {
     const [updated] = await db
       .update(mcqAttempts)
@@ -433,7 +442,7 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
         status: "completed",
         score: 0,
         correctCount: 0,
-        completedAt: new Date(),
+        completedAt,
       })
       .where(
         and(
@@ -496,7 +505,7 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
       status: "completed",
       correctCount,
       score,
-      completedAt: new Date(),
+      completedAt,
     })
     .where(
       and(
@@ -520,6 +529,7 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
 
 export async function finishMcqAttempt({
   attemptId,
+  source = "manual",
 }: {
   attemptId: string;
   source?: "manual" | "auto";
@@ -527,6 +537,7 @@ export async function finishMcqAttempt({
   success: boolean;
   redirectPath?: string;
   error?: string;
+  timing?: ExamTimingSnapshot;
 }> {
   const session = await auth.api.getSession({
     headers: await headers(),
@@ -537,6 +548,14 @@ export async function finishMcqAttempt({
 
   const attempt = await db.query.mcqAttempts.findFirst({
     where: eq(mcqAttempts.id, attemptId),
+    with: {
+      exam: {
+        columns: {
+          durationMinutes: true,
+          endTime: true,
+        },
+      },
+    },
   });
   if (!attempt || attempt.userId !== session.user.id) {
     return { success: false, error: "Attempt not found." };
@@ -549,7 +568,28 @@ export async function finishMcqAttempt({
     };
   }
 
-  await gradeAndFinalizeMcqAttempt(attemptId);
+  const resolved = await resolveStudentMcqWindow(attempt.examId, session.user.id);
+  const timing = buildMcqTimingSnapshot({
+    startedAt: attempt.startedAt,
+    durationMinutes: attempt.exam.durationMinutes,
+    windowEndTime: resolved?.effectiveEnd ?? attempt.exam.endTime,
+  });
+
+  // Auto-submit is only valid once the server-computed deadline is reached.
+  if (source === "auto" && timing?.phase === "before_deadline") {
+    return {
+      success: false,
+      error: "Auto-submit attempted before server deadline. Timer was resynced.",
+      timing,
+    };
+  }
+
+  const completedAtOverride =
+    timing?.phase === "expired"
+      ? new Date(Math.min(timing.graceDeadlineMs, timing.serverNowMs))
+      : undefined;
+
+  await gradeAndFinalizeMcqAttempt(attemptId, completedAtOverride);
   revalidatePath("/mcq");
   revalidatePath(`/mcq/${attempt.examId}/results`);
 
