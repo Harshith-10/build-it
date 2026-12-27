@@ -148,6 +148,7 @@ export function getLatestEffectiveEndTime(
 export const AUTO_SUBMIT_MAX_ATTEMPTS = 5;
 export const AUTO_SUBMIT_BASE_RETRY_MS = 3000;
 export const AUTO_SUBMIT_MAX_RETRY_MS = 30000;
+export const AUTO_SUBMIT_MIN_EARLY_RETRY_MS = 1000;
 
 /**
  * Returns the exponential backoff delay before the next client auto-submit retry,
@@ -178,12 +179,14 @@ export function getAutoSubmitRetryDelayMs(
 export function resolveAutoSubmitRetry({
   attemptNumber,
   isEarlyRejection,
+  remainingMs,
   maxAttempts = AUTO_SUBMIT_MAX_ATTEMPTS,
   baseDelayMs = AUTO_SUBMIT_BASE_RETRY_MS,
   maxDelayMs = AUTO_SUBMIT_MAX_RETRY_MS,
 }: {
   attemptNumber: number;
   isEarlyRejection: boolean;
+  remainingMs?: number;
   maxAttempts?: number;
   baseDelayMs?: number;
   maxDelayMs?: number;
@@ -193,10 +196,14 @@ export function resolveAutoSubmitRetry({
   delayMs: number | null;
 } {
   if (isEarlyRejection) {
+    const safeDelayMs = Math.max(
+      AUTO_SUBMIT_MIN_EARLY_RETRY_MS,
+      Math.min(maxDelayMs, remainingMs ?? AUTO_SUBMIT_MIN_EARLY_RETRY_MS),
+    );
     return {
       shouldRetry: true,
       nextAttemptCount: 0,
-      delayMs: 0,
+      delayMs: safeDelayMs,
     };
   }
 

@@ -231,26 +231,26 @@ export function McqSessionShell({
     };
   }, [attemptId, examId]);
 
-  const scheduleAutoSubmitRetry = useCallback((isEarlyRejection: boolean) => {
-    const decision = resolveAutoSubmitRetry({
-      attemptNumber: autoSubmitAttemptsRef.current,
-      isEarlyRejection,
-    });
-    autoSubmitAttemptsRef.current = decision.nextAttemptCount;
-    if (!decision.shouldRetry || decision.delayMs === null) return;
+  const scheduleAutoSubmitRetry = useCallback(
+    (isEarlyRejection: boolean, remainingMs?: number) => {
+      const decision = resolveAutoSubmitRetry({
+        attemptNumber: autoSubmitAttemptsRef.current,
+        isEarlyRejection,
+        remainingMs,
+      });
+      autoSubmitAttemptsRef.current = decision.nextAttemptCount;
+      if (!decision.shouldRetry || decision.delayMs === null) return;
 
-    if (retryTimerRef.current) {
-      clearTimeout(retryTimerRef.current);
-    }
-    if (decision.delayMs === 0) {
-      setHasAutoSubmitted(false);
-      return;
-    }
-    retryTimerRef.current = setTimeout(() => {
-      retryTimerRef.current = null;
-      setHasAutoSubmitted(false);
-    }, decision.delayMs);
-  }, []);
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+      }
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        setHasAutoSubmitted(false);
+      }, decision.delayMs);
+    },
+    [],
+  );
 
   const submitExam = useCallback(
     async (force = false) => {
@@ -289,12 +289,16 @@ export function McqSessionShell({
         if (res.timing) {
           setTiming(res.timing);
           setServerOffsetMs(res.timing.serverNowMs - Date.now());
+          setSyncedNowMs(res.timing.serverNowMs);
         }
 
         toast.error(res.error || "Failed to submit exam");
         setIsFinishing(false);
         if (force) {
-          scheduleAutoSubmitRetry(res.timing?.phase === "before_deadline");
+          scheduleAutoSubmitRetry(
+            res.timing?.phase === "before_deadline",
+            res.timing?.remainingMs,
+          );
         }
       } catch {
         toast.error("Network error while submitting exam. Retrying...");

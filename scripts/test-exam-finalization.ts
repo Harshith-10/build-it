@@ -3,6 +3,7 @@ import {
   AUTO_SUBMIT_BASE_RETRY_MS,
   AUTO_SUBMIT_MAX_ATTEMPTS,
   AUTO_SUBMIT_MAX_RETRY_MS,
+  AUTO_SUBMIT_MIN_EARLY_RETRY_MS,
   EXAM_SUBMISSION_GRACE_MS,
   getAutoSubmitRetryDelayMs,
   getExpiredAssignmentCompletedAt,
@@ -163,13 +164,37 @@ function run() {
     earlyWindowEnd.getTime() + EXAM_SUBMISSION_GRACE_MS,
   );
 
-  // 6. Auto-submit retry: server-clock rejection resets counter & retries immediately
+  // 6. Auto-submit retry: server-clock rejection resets counter & waits non-zero delay
   assert.deepEqual(
     resolveAutoSubmitRetry({ attemptNumber: 3, isEarlyRejection: true }),
     {
       shouldRetry: true,
       nextAttemptCount: 0,
-      delayMs: 0,
+      delayMs: AUTO_SUBMIT_MIN_EARLY_RETRY_MS,
+    },
+  );
+  assert.deepEqual(
+    resolveAutoSubmitRetry({
+      attemptNumber: 2,
+      isEarlyRejection: true,
+      remainingMs: 12000,
+    }),
+    {
+      shouldRetry: true,
+      nextAttemptCount: 0,
+      delayMs: 12000,
+    },
+  );
+  assert.deepEqual(
+    resolveAutoSubmitRetry({
+      attemptNumber: 2,
+      isEarlyRejection: true,
+      remainingMs: 90000,
+    }),
+    {
+      shouldRetry: true,
+      nextAttemptCount: 0,
+      delayMs: AUTO_SUBMIT_MAX_RETRY_MS,
     },
   );
 

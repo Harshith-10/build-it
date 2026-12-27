@@ -386,24 +386,55 @@ export async function saveMcqAnswer({
       ? markedForReview
       : (existingAnswer?.markedForReview ?? false);
 
-  await db
-    .insert(mcqAttemptAnswers)
-    .values({
-      attemptId,
-      questionId,
-      selectedOption: nextSelected,
-      selectedOptions: nextSelectedOptions,
-      markedForReview: nextMarked,
-    })
-    .onConflictDoUpdate({
-      target: [mcqAttemptAnswers.attemptId, mcqAttemptAnswers.questionId],
-      set: {
+  const saved = await db.transaction(async (tx) => {
+    const [lockedAttempt] = await tx
+      .select({
+        id: mcqAttempts.id,
+        status: mcqAttempts.status,
+        isTerminated: mcqAttempts.isTerminated,
+      })
+      .from(mcqAttempts)
+      .where(
+        and(
+          eq(mcqAttempts.id, attemptId),
+          eq(mcqAttempts.userId, session.user.id),
+        ),
+      )
+      .for("update");
+
+    if (
+      !lockedAttempt ||
+      lockedAttempt.status !== "in_progress" ||
+      lockedAttempt.isTerminated
+    ) {
+      return false;
+    }
+
+    await tx
+      .insert(mcqAttemptAnswers)
+      .values({
+        attemptId,
+        questionId,
         selectedOption: nextSelected,
         selectedOptions: nextSelectedOptions,
         markedForReview: nextMarked,
-        updatedAt: new Date(),
-      },
-    });
+      })
+      .onConflictDoUpdate({
+        target: [mcqAttemptAnswers.attemptId, mcqAttemptAnswers.questionId],
+        set: {
+          selectedOption: nextSelected,
+          selectedOptions: nextSelectedOptions,
+          markedForReview: nextMarked,
+          updatedAt: new Date(),
+        },
+      });
+
+    return true;
+  });
+
+  if (!saved) {
+    return { success: false, error: "Exam already submitted." };
+  }
 
   return { success: true };
 }
@@ -419,31 +450,100 @@ export async function gradeAndFinalizeMcqAttempt(
     return null;
   }
 
-  const attempt = await db.query.mcqAttempts.findFirst({
-    where: and(
-      eq(mcqAttempts.id, attemptId),
-      eq(mcqAttempts.userId, session.user.id),
-    ),
-    with: {
-      exam: true,
-      answers: true,
-    },
-  });
-
-  if (!attempt) return null;
-  if (attempt.status === "completed") {
-    return attempt;
-  }
-
   const completedAt = completedAtOverride ?? new Date();
 
-  if (attempt.isTerminated) {
-    const [updated] = await db
+  return db.transaction(async (tx) => {
+    const [lockedAttempt] = await tx
+      .select()
+      .from(mcqAttempts)
+      .where(
+        and(
+          eq(mcqAttempts.id, attemptId),
+          eq(mcqAttempts.userId, session.user.id),
+        ),
+      )
+      .for("update");
+
+    if (!lockedAttempt) return null;
+    if (lockedAttempt.status === "completed") {
+      return lockedAttempt;
+    }
+
+    if (lockedAttempt.isTerminated) {
+      const [updated] = await tx
+        .update(mcqAttempts)
+        .set({
+          status: "completed",
+          score: 0,
+          correctCount: 0,
+          completedAt,
+        })
+        .where(
+          and(
+            eq(mcqAttempts.id, attemptId),
+            eq(mcqAttempts.userId, session.user.id),
+            ne(mcqAttempts.status, "completed"),
+          ),
+        )
+        .returning();
+      return updated ?? lockedAttempt;
+    }
+
+    const [examRow, answers] = await Promise.all([
+      tx.query.mcqExams.findFirst({
+        where: eq(mcqExams.id, lockedAttempt.examId),
+        columns: { marksPerQuestion: true },
+      }),
+      tx
+        .select()
+        .from(mcqAttemptAnswers)
+        .where(eq(mcqAttemptAnswers.attemptId, attemptId)),
+    ]);
+
+    if (!examRow) return null;
+
+    const assignedIds = lockedAttempt.assignedQuestions.map((s) => s.questionId);
+    const questionRows =
+      assignedIds.length > 0
+        ? await tx.query.mcqQuestions.findMany({
+            where: inArray(mcqQuestions.id, assignedIds),
+            columns: { id: true, correctOption: true, correctOptions: true },
+          })
+        : [];
+
+    const questionMap = new Map(questionRows.map((q) => [q.id, q]));
+    const answerMap = new Map(answers.map((a) => [a.questionId, a]));
+
+    let correctCount = 0;
+    let totalScore = 0;
+    for (const slot of lockedAttempt.assignedQuestions) {
+      const q = questionMap.get(slot.questionId);
+      if (!q) continue;
+      const ans = answerMap.get(slot.questionId);
+      const correctOptions = resolveCorrectOptions(q);
+      const selectedOptions = normalizeMcqSelectedOptions(
+        ans?.selectedOptions,
+        ans?.selectedOption,
+      );
+      const scored = scoreMcqQuestion({
+        selectedOptions,
+        correctOptions,
+        marksPerQuestion: examRow.marksPerQuestion,
+      });
+      totalScore += scored.earnedMarks;
+      if (scored.isFullyCorrect) {
+        correctCount += 1;
+      }
+    }
+
+    const score = Number(totalScore.toFixed(2));
+
+    const [updated] = await tx
       .update(mcqAttempts)
       .set({
         status: "completed",
-        score: 0,
-        correctCount: 0,
+        correctCount,
+        score,
         completedAt,
       })
       .where(
@@ -454,79 +554,9 @@ export async function gradeAndFinalizeMcqAttempt(
         ),
       )
       .returning();
-    if (updated) return updated;
-    return (
-      (await db.query.mcqAttempts.findFirst({
-        where: and(
-          eq(mcqAttempts.id, attemptId),
-          eq(mcqAttempts.userId, session.user.id),
-        ),
-      })) ?? null
-    );
-  }
 
-  const assignedIds = attempt.assignedQuestions.map((s) => s.questionId);
-  const questionRows =
-    assignedIds.length > 0
-      ? await db.query.mcqQuestions.findMany({
-          where: inArray(mcqQuestions.id, assignedIds),
-          columns: { id: true, correctOption: true, correctOptions: true },
-        })
-      : [];
-
-  const questionMap = new Map(questionRows.map((q) => [q.id, q]));
-  const answerMap = new Map(attempt.answers.map((a) => [a.questionId, a]));
-
-  let correctCount = 0;
-  let totalScore = 0;
-  for (const slot of attempt.assignedQuestions) {
-    const q = questionMap.get(slot.questionId);
-    if (!q) continue;
-    const ans = answerMap.get(slot.questionId);
-    const correctOptions = resolveCorrectOptions(q);
-    const selectedOptions = normalizeMcqSelectedOptions(
-      ans?.selectedOptions,
-      ans?.selectedOption,
-    );
-    const scored = scoreMcqQuestion({
-      selectedOptions,
-      correctOptions,
-      marksPerQuestion: attempt.exam.marksPerQuestion,
-    });
-    totalScore += scored.earnedMarks;
-    if (scored.isFullyCorrect) {
-      correctCount += 1;
-    }
-  }
-
-  const score = Number(totalScore.toFixed(2));
-
-  const [updated] = await db
-    .update(mcqAttempts)
-    .set({
-      status: "completed",
-      correctCount,
-      score,
-      completedAt,
-    })
-    .where(
-      and(
-        eq(mcqAttempts.id, attemptId),
-        eq(mcqAttempts.userId, session.user.id),
-        ne(mcqAttempts.status, "completed"),
-      ),
-    )
-    .returning();
-
-  if (updated) return updated;
-  return (
-    (await db.query.mcqAttempts.findFirst({
-      where: and(
-        eq(mcqAttempts.id, attemptId),
-        eq(mcqAttempts.userId, session.user.id),
-      ),
-    })) ?? null
-  );
+    return updated ?? lockedAttempt;
+  });
 }
 
 export async function finishMcqAttempt({

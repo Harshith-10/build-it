@@ -2,6 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { userGroupMembers } from "@/db/schema/groups";
 import {
+  mcqAttemptAnswers,
   mcqAttempts,
   mcqExamGroups,
   mcqExams,
@@ -46,9 +47,6 @@ export async function finalizeExpiredMcqAttempts(
         eq(mcqAttempts.examId, examId),
         eq(mcqAttempts.status, "in_progress"),
       ),
-      with: {
-        answers: true,
-      },
     });
 
     if (inProgressAttempts.length === 0) {
@@ -123,68 +121,82 @@ export async function finalizeExpiredMcqAttempts(
     const questionMap = new Map(questionRows.map((q) => [q.id, q]));
 
     const results = await Promise.all(
-      expired.map(async ({ attempt, completedAt }) => {
-        if (attempt.isTerminated) {
-          return db
+      expired.map(({ attempt, completedAt }) =>
+        db.transaction(async (tx) => {
+          const [lockedAttempt] = await tx
+            .select()
+            .from(mcqAttempts)
+            .where(eq(mcqAttempts.id, attempt.id))
+            .for("update");
+
+          if (!lockedAttempt || lockedAttempt.status !== "in_progress") {
+            return [];
+          }
+
+          if (lockedAttempt.isTerminated) {
+            return tx
+              .update(mcqAttempts)
+              .set({
+                status: "completed",
+                score: 0,
+                correctCount: 0,
+                completedAt,
+              })
+              .where(
+                and(
+                  eq(mcqAttempts.id, lockedAttempt.id),
+                  eq(mcqAttempts.status, "in_progress"),
+                ),
+              )
+              .returning({ id: mcqAttempts.id });
+          }
+
+          const answers = await tx
+            .select()
+            .from(mcqAttemptAnswers)
+            .where(eq(mcqAttemptAnswers.attemptId, lockedAttempt.id));
+          const answerMap = new Map(answers.map((a) => [a.questionId, a]));
+
+          let correctCount = 0;
+          let totalScore = 0;
+          for (const slot of lockedAttempt.assignedQuestions) {
+            const q = questionMap.get(slot.questionId);
+            if (!q) continue;
+            const ans = answerMap.get(slot.questionId);
+            const correctOptions = resolveCorrectOptions(q);
+            const selectedOptions = normalizeMcqSelectedOptions(
+              ans?.selectedOptions,
+              ans?.selectedOption,
+            );
+            const scored = scoreMcqQuestion({
+              selectedOptions,
+              correctOptions,
+              marksPerQuestion: exam.marksPerQuestion,
+            });
+            totalScore += scored.earnedMarks;
+            if (scored.isFullyCorrect) {
+              correctCount += 1;
+            }
+          }
+
+          const score = Number(totalScore.toFixed(2));
+          return tx
             .update(mcqAttempts)
             .set({
               status: "completed",
-              score: 0,
-              correctCount: 0,
+              correctCount,
+              score,
               completedAt,
             })
             .where(
               and(
-                eq(mcqAttempts.id, attempt.id),
+                eq(mcqAttempts.id, lockedAttempt.id),
                 eq(mcqAttempts.status, "in_progress"),
               ),
             )
             .returning({ id: mcqAttempts.id });
-        }
-
-        const answerMap = new Map(
-          attempt.answers.map((a) => [a.questionId, a]),
-        );
-
-        let correctCount = 0;
-        let totalScore = 0;
-        for (const slot of attempt.assignedQuestions) {
-          const q = questionMap.get(slot.questionId);
-          if (!q) continue;
-          const ans = answerMap.get(slot.questionId);
-          const correctOptions = resolveCorrectOptions(q);
-          const selectedOptions = normalizeMcqSelectedOptions(
-            ans?.selectedOptions,
-            ans?.selectedOption,
-          );
-          const scored = scoreMcqQuestion({
-            selectedOptions,
-            correctOptions,
-            marksPerQuestion: exam.marksPerQuestion,
-          });
-          totalScore += scored.earnedMarks;
-          if (scored.isFullyCorrect) {
-            correctCount += 1;
-          }
-        }
-
-        const score = Number(totalScore.toFixed(2));
-        return db
-          .update(mcqAttempts)
-          .set({
-            status: "completed",
-            correctCount,
-            score,
-            completedAt,
-          })
-          .where(
-            and(
-              eq(mcqAttempts.id, attempt.id),
-              eq(mcqAttempts.status, "in_progress"),
-            ),
-          )
-          .returning({ id: mcqAttempts.id });
-      }),
+        }),
+      ),
     );
 
     return results.reduce((count, rows) => count + rows.length, 0);

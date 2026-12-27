@@ -1,7 +1,7 @@
 "use client";
 
 import { useQueryState } from "nuqs";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   checkExamAttendanceStatus,
   getExamTimingSnapshot,
@@ -251,6 +251,12 @@ export function IDEShell({
     };
   }, [assignmentId, examId]);
 
+  const handleTimingSync = useCallback((nextTiming: ExamTimingSnapshot) => {
+    setTiming(nextTiming);
+    setServerOffsetMs(nextTiming.serverNowMs - Date.now());
+    setSyncedNowMs(nextTiming.serverNowMs);
+  }, []);
+
   const hardDeadlineReached = syncedNowMs >= timing.deadlineMs;
   const graceExpired = syncedNowMs > timing.graceDeadlineMs;
   const timeLeft = formatCountdown(timing.deadlineMs - syncedNowMs);
@@ -282,6 +288,7 @@ export function IDEShell({
           graceExpired={graceExpired}
           examTitle={examTitle}
           assignmentId={assignmentId}
+          onTimingSync={handleTimingSync}
         />
         <div className="flex-1 min-h-0 overflow-hidden">
           <ResizablePanelGroup orientation="horizontal" className="h-full">

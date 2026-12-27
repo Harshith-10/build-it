@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { finishExam } from "@/actions/student/exams/exam-lifecycle";
-import { resolveAutoSubmitRetry } from "@/lib/exam";
+import { type ExamTimingSnapshot, resolveAutoSubmitRetry } from "@/lib/exam";
 import { clearExamStorage } from "@/stores/exam-store";
 import { stopShieldItLockdown } from "@/lib/shieldit/shieldit-client";
 import { SidebarTrigger } from "@/components/animate-ui/components/radix/sidebar";
@@ -32,6 +32,7 @@ interface ExamHeaderProps {
   graceExpired: boolean;
   examTitle: string;
   assignmentId: string;
+  onTimingSync?: (timing: ExamTimingSnapshot) => void;
 }
 
 export function ExamHeader({
@@ -41,6 +42,7 @@ export function ExamHeader({
   graceExpired,
   examTitle,
   assignmentId,
+  onTimingSync,
 }: ExamHeaderProps) {
   const router = useRouter();
   const [isFinishing, setIsFinishing] = useState(false);
@@ -59,21 +61,17 @@ export function ExamHeader({
   }, []);
 
   const scheduleAutoSubmitRetry = useCallback(
-    (isEarlyRejection: boolean) => {
+    (isEarlyRejection: boolean, remainingMs?: number) => {
       const decision = resolveAutoSubmitRetry({
         attemptNumber: autoSubmitAttemptsRef.current,
         isEarlyRejection,
+        remainingMs,
       });
       autoSubmitAttemptsRef.current = decision.nextAttemptCount;
       if (!decision.shouldRetry || decision.delayMs === null) return;
 
       if (retryTimerRef.current) {
         clearTimeout(retryTimerRef.current);
-      }
-
-      if (decision.delayMs === 0) {
-        setHasAutoSubmitted(false);
-        return;
       }
 
       retryTimerRef.current = setTimeout(() => {
@@ -112,12 +110,17 @@ export function ExamHeader({
           return;
         }
 
+        if (result.timing?.timing) {
+          onTimingSync?.(result.timing.timing);
+        }
+
         toast.error(result.error || "Failed to submit exam");
 
-        // If auto-submit was rejected as early, retry on next tick; otherwise retry with backoff.
+        // Resynced server clock on early rejection prevents tight retry loops.
         if (force) {
           scheduleAutoSubmitRetry(
             result.timing?.timing?.phase === "before_deadline",
+            result.timing?.timing?.remainingMs,
           );
         }
         setIsFinishing(false);
@@ -129,7 +132,7 @@ export function ExamHeader({
         setIsFinishing(false);
       }
     },
-    [assignmentId, isFinishing, router, scheduleAutoSubmitRetry],
+    [assignmentId, isFinishing, onTimingSync, router, scheduleAutoSubmitRetry],
   );
 
   useEffect(() => {
