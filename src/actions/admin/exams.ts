@@ -25,6 +25,8 @@ import {
   requireUser,
 } from "@/lib/auth-access";
 import { normalizeBranch } from "@/lib/branch-utils";
+import { getLatestEffectiveEndTime } from "@/lib/exam";
+import { finalizeExpiredExamAssignments } from "@/lib/exam-finalization";
 import { getActiveSessionUserIds } from "@/lib/session-utils";
 
 type UpsertExamAssignmentInput = {
@@ -806,6 +808,8 @@ export async function getExamSubmissions({
     };
   }
 
+  await finalizeExpiredExamAssignments(examId);
+
   let sectionStudentFilter: any = undefined;
   let isAssignedFaculty = false;
 
@@ -1004,6 +1008,8 @@ export async function getExamSubmissionStats(
       return { success: false, error: "Exam not found or unauthorized" };
     }
 
+    await finalizeExpiredExamAssignments(examId);
+
     const examData = await db.query.exams.findFirst({
       where: eq(exams.id, examId),
       columns: { endTime: true },
@@ -1011,6 +1017,10 @@ export async function getExamSubmissionStats(
     const examEndTime = examData?.endTime ?? null;
 
     let targetGroupIds: string[] = [];
+    const examGroupRows = await db.query.examGroups.findMany({
+      where: eq(examGroups.examId, examId),
+      columns: { groupId: true, endTime: true },
+    });
 
     if (!access.isAdmin && !access.isOwner) {
       const facultySections = await db.query.examGroupFaculty.findMany({
@@ -1024,23 +1034,24 @@ export async function getExamSubmissionStats(
       if (facultySections.length > 0) {
         targetGroupIds = facultySections.map((s) => s.groupId);
       } else {
-        const examGroupRows = await db.query.examGroups.findMany({
-          where: eq(examGroups.examId, examId),
-          columns: { groupId: true },
-        });
         targetGroupIds = examGroupRows.map((g) => g.groupId);
       }
     } else {
-      const examGroupRows = await db.query.examGroups.findMany({
-        where: eq(examGroups.examId, examId),
-        columns: { groupId: true },
-      });
       targetGroupIds = examGroupRows.map((g) => g.groupId);
     }
 
+    const targetGroupIdSet = new Set(targetGroupIds);
+    const effectiveEnd =
+      getLatestEffectiveEndTime(
+        examEndTime,
+        examGroupRows
+          .filter((g) => targetGroupIdSet.has(g.groupId))
+          .map((g) => g.endTime),
+      ) ?? examEndTime;
+
     if (targetGroupIds.length === 0) {
       const now = new Date();
-      const isExamEnded = examEndTime ? now > examEndTime : false;
+      const isExamEnded = effectiveEnd ? now > effectiveEnd : false;
       return {
         success: true,
         stats: {
@@ -1049,7 +1060,7 @@ export async function getExamSubmissionStats(
           submitted: 0,
           absent: 0,
           isExamEnded,
-          effectiveEnd: examEndTime,
+          effectiveEnd,
         },
       };
     }
@@ -1074,7 +1085,7 @@ export async function getExamSubmissionStats(
 
     if (totalAssigned === 0) {
       const now = new Date();
-      const isExamEnded = examEndTime ? now > examEndTime : false;
+      const isExamEnded = effectiveEnd ? now > effectiveEnd : false;
       return {
         success: true,
         stats: {
@@ -1083,7 +1094,7 @@ export async function getExamSubmissionStats(
           submitted: 0,
           absent: 0,
           isExamEnded,
-          effectiveEnd: examEndTime,
+          effectiveEnd,
         },
       };
     }
@@ -1119,7 +1130,7 @@ export async function getExamSubmissionStats(
 
     const absent = Math.max(0, totalAssigned - attemptedUserIds.size);
     const now = new Date();
-    const isExamEnded = examEndTime ? now > examEndTime : false;
+    const isExamEnded = effectiveEnd ? now > effectiveEnd : false;
 
     return {
       success: true,
@@ -1129,7 +1140,7 @@ export async function getExamSubmissionStats(
         submitted,
         absent,
         isExamEnded,
-        effectiveEnd: examEndTime,
+        effectiveEnd,
       },
     };
   } catch (error: any) {
@@ -1405,6 +1416,8 @@ export async function exportExamLogsToExcel(examId: string): Promise<{
     if (!selectedExam) {
       return { success: false, error: "Exam not found" };
     }
+
+    await finalizeExpiredExamAssignments(examId);
 
     let studentIdsFilter: string[] | undefined = undefined;
     if (!access.isAdmin && access.examRecord.ownerId !== access.session.user.id) {
@@ -2073,6 +2086,8 @@ export async function exportExamRankingsToExcel(examId: string): Promise<{
     if (!selectedExam) {
       return { success: false, error: "Exam not found" };
     }
+
+    await finalizeExpiredExamAssignments(examId);
 
     let studentIdsFilter: string[] | undefined = undefined;
     if (!access.isAdmin && access.examRecord.ownerId !== access.session.user.id) {
@@ -2876,6 +2891,8 @@ export async function getExamCdcReportData(examId: string): Promise<{
     if (!selectedExam) {
       return { success: false, error: "Exam not found" };
     }
+
+    await finalizeExpiredExamAssignments(examId);
 
     let studentIdsFilter: string[] | undefined = undefined;
     let scopeLabel = "Overall";

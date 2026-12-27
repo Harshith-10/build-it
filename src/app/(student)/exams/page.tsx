@@ -16,7 +16,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { db } from "@/db";
 import { examAssignments, examGroups, userGroupMembers, exams } from "@/db/schema";
 import { auth } from "@/lib/auth";
-import { getExamQuestionCount } from "@/lib/exam";
+import { buildExamTimingSnapshot, getExamQuestionCount } from "@/lib/exam";
 import { ExamCardAction } from "./exam-card-action";
 
 function getStatusColor(status: "upcoming" | "active" | "ended") {
@@ -72,11 +72,12 @@ export default async function ExamsPage() {
     columns: {
       examId: true,
       status: true,
+      startedAt: true,
     },
   });
 
-  const assignmentStatusMap = new Map(
-    userAssignments.map((assignment) => [assignment.examId, assignment.status]),
+  const assignmentMap = new Map(
+    userAssignments.map((assignment) => [assignment.examId, assignment]),
   );
 
   const now = new Date();
@@ -108,15 +109,23 @@ export default async function ExamsPage() {
       if (now < effectiveStart) status = "upcoming";
       else if (now > effectiveEnd) status = "ended";
 
-      const assignmentStatus = assignmentStatusMap.get(exam.id);
+      const assignment = assignmentMap.get(exam.id);
+      const assignmentStatus = assignment?.status;
+      const isAttemptExpired =
+        assignmentStatus === "in_progress" &&
+        buildExamTimingSnapshot({
+          startedAt: assignment?.startedAt,
+          durationMinutes: exam.durationMinutes,
+          now,
+        })?.phase === "expired";
 
       return {
         ...exam,
         effectiveStart,
         effectiveEnd,
         computedStatus: status,
-        isSubmitted: assignmentStatus === "completed",
-        isInProgress: assignmentStatus === "in_progress",
+        isSubmitted: assignmentStatus === "completed" || isAttemptExpired,
+        isInProgress: assignmentStatus === "in_progress" && !isAttemptExpired,
       };
     })
     .sort(

@@ -16,6 +16,7 @@ import {
   userGroupMembers,
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
+import { getExpiredAssignmentCompletedAt } from "@/lib/exam";
 import {
   generateShieldItChallenge,
   verifyShieldItSignature,
@@ -67,7 +68,11 @@ export async function initializeExamSession(
   // 0. Optional / Configurable ShieldIt HMAC Handshake Verification
   const examRecord = await db.query.exams.findFirst({
     where: eq(exams.id, examId),
-    columns: { requireShieldIt: true },
+    columns: {
+      requireShieldIt: true,
+      durationMinutes: true,
+      endTime: true,
+    },
   });
   const isMasterEnabled = process.env.NEXT_PUBLIC_ENABLE_SHIELDIT !== "false";
   const isShieldItRequired = isMasterEnabled && (examRecord?.requireShieldIt ?? true);
@@ -111,6 +116,32 @@ export async function initializeExamSession(
           success: false,
           error: "You have already submitted this exam. You cannot restart it.",
         };
+      }
+
+      if (examRecord) {
+        const completedAt = getExpiredAssignmentCompletedAt({
+          startedAt: existingAssignment.startedAt,
+          durationMinutes: examRecord.durationMinutes,
+          fallbackEndTime: examRecord.endTime,
+        });
+        if (completedAt) {
+          await db
+            .update(examAssignments)
+            .set({
+              status: "completed",
+              completedAt,
+            })
+            .where(
+              and(
+                eq(examAssignments.id, existingAssignment.id),
+                eq(examAssignments.status, "in_progress"),
+              ),
+            );
+          return {
+            success: false,
+            error: "Your exam session has expired and has been closed.",
+          };
+        }
       }
 
       return {
