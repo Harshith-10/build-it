@@ -32,6 +32,9 @@ export default async function ResultsPage({ params }: ResultsPageProps) {
       submissions: {
         columns: {
           questionId: true,
+          testCasesPassed: true,
+          totalTestCases: true,
+          verdict: true,
         },
       },
     },

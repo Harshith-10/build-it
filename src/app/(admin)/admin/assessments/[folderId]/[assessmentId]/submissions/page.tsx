@@ -19,6 +19,14 @@ export default async function AdminAssessmentSubmissionsPage({
     (assessment.gradingConfig as { totalMarks?: number } | null)?.totalMarks ??
     100;
 
+  const assignedGroups = assessment.groups
+    .filter((g) => g.group)
+    .map((g) => ({
+      groupId: g.group.id,
+      groupName: g.group.name,
+    }))
+    .sort((a, b) => a.groupName.localeCompare(b.groupName));
+
   return (
     <div className="flex flex-1 flex-col gap-6 min-h-0 overflow-hidden h-full">
       <PageHeader
@@ -31,6 +39,7 @@ export default async function AdminAssessmentSubmissionsPage({
         totalMarks={totalMarks}
         backHref={`/admin/assessments/${folderId}`}
         backLabel={assessment.lab?.name || "Assessments"}
+        assignedGroups={assignedGroups}
       />
     </div>
   );

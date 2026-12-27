@@ -11,6 +11,11 @@ import {
   userGroupMembers,
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
+import {
+  computeExamTotalMarksFromParts,
+  getMultiPartStrategyParts,
+} from "@/lib/coding-parts";
+import { getExamQuestionCount } from "@/lib/exam";
 
 export async function getStudentAssessments() {
   const session = await auth.api.getSession({
@@ -123,14 +128,21 @@ export async function getStudentAssessments() {
 
       const assignment = assignmentMap.get(assessment.id);
 
-      const totalMarks =
-        (assessment.gradingConfig as any)?.totalMarks ?? 100;
+      const multiParts = getMultiPartStrategyParts(
+        assessment.strategyType,
+        assessment.strategyConfig,
+      );
 
-      const questionCount =
-        (assessment.strategyConfig as any)?.count ??
-        (Array.isArray((assessment.strategyConfig as any)?.exerciseIds)
-          ? (assessment.strategyConfig as any).exerciseIds.length
-          : null);
+      const totalMarks = multiParts
+        ? computeExamTotalMarksFromParts(multiParts)
+        : ((assessment.gradingConfig as any)?.totalMarks ?? 100);
+
+      const questionCount = multiParts
+        ? getExamQuestionCount(assessment)
+        : ((assessment.strategyConfig as any)?.count ??
+          (Array.isArray((assessment.strategyConfig as any)?.exerciseIds)
+            ? (assessment.strategyConfig as any).exerciseIds.length
+            : null));
 
       return {
         id: assessment.id,
@@ -143,6 +155,7 @@ export async function getStudentAssessments() {
         durationMinutes: assessment.durationMinutes,
         totalMarks,
         questionCount,
+        partsCount: multiParts ? multiParts.length : null,
         requiresPin: hasPin,
         startTime: effectiveStart,
         endTime: effectiveEnd,
