@@ -18,6 +18,7 @@ import {
 import { labGroupFaculty } from "@/db/schema/labs";
 import { userGroups, userGroupMembers } from "@/db/schema/groups";
 import { requireFacultyOrAdmin } from "@/lib/auth-access";
+import { calculateMultiPartScoreBreakdown } from "@/lib/coding-parts";
 import { getActiveSessionUserIds } from "@/lib/session-utils";
 
 export async function getFacultyAssessments() {
@@ -392,6 +393,14 @@ export async function getAssessmentSubmissions(params: {
           semester: true,
         },
       },
+      submissions: {
+        columns: {
+          questionId: true,
+          testCasesPassed: true,
+          totalTestCases: true,
+          verdict: true,
+        },
+      },
     },
   });
 
@@ -405,6 +414,10 @@ export async function getAssessmentSubmissions(params: {
     user: a.user,
     status: a.status,
     score: a.score,
+    partScores:
+      Array.isArray(a.assignedParts) && a.assignedParts.length > 0
+        ? calculateMultiPartScoreBreakdown(a.assignedParts, a.submissions)
+        : [],
     startedAt: a.startedAt,
     completedAt: a.completedAt,
     createdAt: a.createdAt,

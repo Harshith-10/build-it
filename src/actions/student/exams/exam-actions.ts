@@ -1,10 +1,11 @@
 "use server";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
 import {
+  collectionQuestions,
   examAssignments,
   examAttendance,
   examCollections,
@@ -16,6 +17,13 @@ import {
   userGroupMembers,
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
+import {
+  type AssignedExamPart,
+  type CodingAssessmentPart,
+  computePartTotalMarks,
+  getMultiPartStrategyParts,
+  roundMarks,
+} from "@/lib/coding-parts";
 import {
   generateShieldItChallenge,
   verifyShieldItSignature,
@@ -206,11 +214,22 @@ export async function initializeExamSession(
     const { strategyType } = examData;
     const { strategyConfig } = examData;
 
-    const questionIds = await generateExamQuestions(
-      examId,
-      strategyType,
-      strategyConfig,
-    );
+    const multiParts = getMultiPartStrategyParts(strategyType, strategyConfig);
+
+    let questionIds: string[] = [];
+    let assignedParts: AssignedExamPart[] | null = null;
+
+    if (multiParts && multiParts.length > 0) {
+      const generated = await generateMultiPartExamQuestions(multiParts);
+      assignedParts = generated.assignedParts;
+      questionIds = generated.questionIds;
+    } else {
+      questionIds = await generateExamQuestions(
+        examId,
+        strategyType,
+        strategyConfig,
+      );
+    }
 
     if (questionIds.length === 0) {
       throw new Error(
@@ -225,6 +244,7 @@ export async function initializeExamSession(
         userId,
         examId,
         assignedQuestionIds: questionIds,
+        assignedParts,
         startedAt: new Date(),
         status: "in_progress",
       })
@@ -277,14 +297,54 @@ export async function generateExamQuestions(
   let randomQuestions: { id: string }[] = [];
 
   if (strategyType === "fixed_set") {
-    // Select ALL allowed questions
-    const base = db.select({ id: questions.id }).from(questions);
-    if (allowedQuestionIds.length > 0) {
-      randomQuestions = await base.where(
-        inArray(questions.id, allowedQuestionIds),
-      );
+    const config = strategyConfig as StrategyConfigMap["fixed_set"] | null;
+    const configuredIds = Array.isArray(config?.questionIds)
+      ? Array.from(
+          new Set(
+            config.questionIds.filter(
+              (id): id is string =>
+                typeof id === "string" && id.trim().length > 0,
+            ),
+          ),
+        )
+      : [];
+
+    if (configuredIds.length > 0) {
+      const targetIds =
+        allowedQuestionIds.length > 0
+          ? configuredIds.filter((id) => allowedQuestionIds.includes(id))
+          : configuredIds;
+
+      if (targetIds.length !== configuredIds.length) {
+        throw new Error(
+          `Configuration Error: Some fixed-set questions are no longer in the assigned collections (${targetIds.length}/${configuredIds.length} available).`,
+        );
+      }
+
+      const foundRows = await db
+        .select({ id: questions.id })
+        .from(questions)
+        .where(inArray(questions.id, targetIds));
+      const foundSet = new Set(foundRows.map((r) => r.id));
+
+      if (foundSet.size !== targetIds.length) {
+        throw new Error(
+          `Configuration Error: Some fixed-set questions are missing (${foundSet.size}/${targetIds.length} available).`,
+        );
+      }
+
+      // Preserve configured questionIds order
+      randomQuestions = targetIds.map((id) => ({ id }));
+    } else if (allowedQuestionIds.length > 0) {
+      // Legacy fallback only when no explicit questionIds were configured
+      randomQuestions = await db
+        .select({ id: questions.id })
+        .from(questions)
+        .where(inArray(questions.id, allowedQuestionIds));
     } else {
-      randomQuestions = await base;
+      throw new Error(
+        "Configuration Error: Fixed-set assessment has no questions or collections configured.",
+      );
     }
   } else if (strategyType === "difficulty_mix" || strategyType === "lab_external") {
     const config = strategyConfig as StrategyConfigMap["difficulty_mix"] | null;
@@ -341,4 +401,225 @@ export async function generateExamQuestions(
   }
 
   return randomQuestions.map((q) => q.id);
+}
+
+export async function generateMultiPartExamQuestions(
+  parts: CodingAssessmentPart[],
+): Promise<{
+  assignedParts: AssignedExamPart[];
+  questionIds: string[];
+}> {
+  const allCollectionIds = Array.from(
+    new Set(parts.flatMap((p) => p.collectionIds || [])),
+  );
+
+  if (allCollectionIds.length === 0) {
+    throw new Error("Configuration Error: No collections assigned to parts.");
+  }
+
+  const collectionRows = await db
+    .select({
+      collectionId: collectionQuestions.collectionId,
+      questionId: collectionQuestions.questionId,
+    })
+    .from(collectionQuestions)
+    .where(inArray(collectionQuestions.collectionId, allCollectionIds));
+
+  const questionIdsByCollection = new Map<string, string[]>();
+  for (const row of collectionRows) {
+    const list = questionIdsByCollection.get(row.collectionId) || [];
+    list.push(row.questionId);
+    questionIdsByCollection.set(row.collectionId, list);
+  }
+
+  const getAllowedIdsForPart = (part: CodingAssessmentPart) => {
+    const set = new Set<string>();
+    for (const cid of part.collectionIds) {
+      for (const qid of questionIdsByCollection.get(cid) || []) {
+        set.add(qid);
+      }
+    }
+    return Array.from(set);
+  };
+
+  const usedQuestionIds = new Set<string>();
+  const drawnByPartId = new Map<string, AssignedExamPart>();
+
+  // 1. Reserve fixed_set parts first so random/difficulty draws never steal fixed questions
+  for (const part of parts) {
+    if (part.strategyType !== "fixed_set") continue;
+    const allowedSet = new Set(getAllowedIdsForPart(part));
+    const configuredIds = part.questionIds || [];
+    const requestedIds: string[] = [];
+
+    for (const id of configuredIds) {
+      if (allowedSet.has(id) && !usedQuestionIds.has(id)) {
+        usedQuestionIds.add(id);
+        requestedIds.push(id);
+      }
+    }
+
+    if (
+      requestedIds.length === 0 ||
+      requestedIds.length !== configuredIds.length
+    ) {
+      throw new Error(
+        `Configuration Error: Fixed questions for "${part.title}" are missing, removed from collections, or duplicated across parts (${requestedIds.length}/${configuredIds.length} available).`,
+      );
+    }
+
+    const partMarks = computePartTotalMarks(part);
+    const perQuestion = partMarks / requestedIds.length;
+
+    drawnByPartId.set(part.id, {
+      partId: part.id,
+      title: part.title,
+      strategyType: part.strategyType,
+      totalMarks: partMarks,
+      questions: requestedIds.map((qId) => ({
+        questionId: qId,
+        maxMarks: roundMarks(perQuestion),
+      })),
+    });
+  }
+
+  // 2. Draw difficulty_mix parts (excluding already used questions across parts)
+  for (const part of parts) {
+    if (part.strategyType !== "difficulty_mix") continue;
+    const allowedIds = getAllowedIdsForPart(part);
+    if (allowedIds.length === 0) {
+      throw new Error(
+        `Configuration Error: Collections for "${part.title}" are empty.`,
+      );
+    }
+
+    const drawDifficulty = async (
+      diff: "easy" | "medium" | "hard",
+      count: number,
+      marksPerQ: number,
+    ) => {
+      if (count <= 0) return [];
+      const exclude = Array.from(usedQuestionIds);
+      const conditions = [
+        eq(questions.difficulty, diff),
+        inArray(questions.id, allowedIds),
+      ];
+      if (exclude.length > 0) {
+        conditions.push(notInArray(questions.id, exclude));
+      }
+
+      const rows = await db
+        .select({ id: questions.id })
+        .from(questions)
+        .where(and(...conditions))
+        .orderBy(sql`RANDOM()`)
+        .limit(count);
+
+      if (rows.length < count) {
+        throw new Error(
+          `Not enough unique ${diff} questions available for "${part.title}".`,
+        );
+      }
+
+      return rows.map((r) => {
+        usedQuestionIds.add(r.id);
+        return {
+          questionId: r.id,
+          maxMarks: roundMarks(marksPerQ),
+        };
+      });
+    };
+
+    const easyQs = await drawDifficulty(
+      "easy",
+      part.easy || 0,
+      part.easyMarks || 0,
+    );
+    const mediumQs = await drawDifficulty(
+      "medium",
+      part.medium || 0,
+      part.mediumMarks || 0,
+    );
+    const hardQs = await drawDifficulty(
+      "hard",
+      part.hard || 0,
+      part.hardMarks || 0,
+    );
+
+    const combined = [...easyQs, ...mediumQs, ...hardQs];
+    const partMarks = computePartTotalMarks(part);
+
+    drawnByPartId.set(part.id, {
+      partId: part.id,
+      title: part.title,
+      strategyType: part.strategyType,
+      totalMarks: partMarks,
+      questions: combined,
+    });
+  }
+
+  // 3. Draw random_n parts (excluding already used questions across parts)
+  for (const part of parts) {
+    if (part.strategyType !== "random_n") continue;
+    const allowedIds = getAllowedIdsForPart(part);
+    const count = part.count || 0;
+
+    if (allowedIds.length === 0 || count <= 0) {
+      throw new Error(
+        `Configuration Error: "${part.title}" has no questions configured.`,
+      );
+    }
+
+    const exclude = Array.from(usedQuestionIds);
+    const conditions = [inArray(questions.id, allowedIds)];
+    if (exclude.length > 0) {
+      conditions.push(notInArray(questions.id, exclude));
+    }
+
+    const rows = await db
+      .select({ id: questions.id })
+      .from(questions)
+      .where(and(...conditions))
+      .orderBy(sql`RANDOM()`)
+      .limit(count);
+
+    if (rows.length < count) {
+      throw new Error(
+        `Not enough unique questions available for "${part.title}".`,
+      );
+    }
+
+    for (const r of rows) {
+      usedQuestionIds.add(r.id);
+    }
+
+    const partMarks = computePartTotalMarks(part);
+    const perQuestion = partMarks / rows.length;
+
+    drawnByPartId.set(part.id, {
+      partId: part.id,
+      title: part.title,
+      strategyType: part.strategyType,
+      totalMarks: partMarks,
+      questions: rows.map((r) => ({
+        questionId: r.id,
+        maxMarks: roundMarks(perQuestion),
+      })),
+    });
+  }
+
+  // Reconstruct in original part order
+  const assignedParts: AssignedExamPart[] = [];
+  for (const part of parts) {
+    const drawn = drawnByPartId.get(part.id);
+    if (drawn) {
+      assignedParts.push(drawn);
+    }
+  }
+
+  const questionIds = assignedParts.flatMap((p) =>
+    p.questions.map((q) => q.questionId),
+  );
+
+  return { assignedParts, questionIds };
 }

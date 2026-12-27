@@ -14,11 +14,13 @@ import {
   SidebarRail,
 } from "@/components/animate-ui/components/radix/sidebar";
 import { Badge } from "@/components/ui/badge";
+import type { AssignedExamPart } from "@/lib/coding-parts";
 import type { Question } from "./ide-shell";
 
 interface ExamSidebarProps {
   examTitle: string;
   questions: Question[];
+  assignedParts?: AssignedExamPart[];
   activeId: string | null;
   onSelect: (id: string) => void;
   completedQuestionIds: string[];
@@ -40,10 +42,14 @@ const getDifficultyColor = (difficulty: string) => {
 export function ExamSidebar({
   examTitle,
   questions,
+  assignedParts,
   activeId,
   onSelect,
   completedQuestionIds,
 }: ExamSidebarProps) {
+  const questionById = new Map(questions.map((q) => [q.id, q]));
+  const hasParts = Array.isArray(assignedParts) && assignedParts.length > 0;
+
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
@@ -66,42 +72,90 @@ export function ExamSidebar({
       </SidebarHeader>
 
       <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>Questions</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {questions.map((q, idx) => {
-                const isActive = activeId === q.id;
-                const isCompleted = completedQuestionIds.includes(q.id);
+        {hasParts ? (
+          assignedParts.map((part) => (
+            <SidebarGroup key={part.partId}>
+              <SidebarGroupLabel className="flex items-center justify-between gap-2">
+                <span className="truncate">{part.title}</span>
+                <span className="text-[10px] text-muted-foreground font-normal shrink-0">
+                  {part.totalMarks}m
+                </span>
+              </SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {part.questions.map((pq, idx) => {
+                    const q = questionById.get(pq.questionId);
+                    if (!q) return null;
+                    const isActive = activeId === q.id;
+                    const isCompleted = completedQuestionIds.includes(q.id);
 
-                return (
-                  <SidebarMenuItem key={q.id}>
-                    <SidebarMenuButton
-                      isActive={isActive}
-                      onClick={() => onSelect(q.id)}
-                      tooltip={q.title}
-                    >
-                      {isCompleted ? (
-                        <CheckCircle2 className="text-green-500" />
-                      ) : (
-                        <Circle className="text-muted-foreground" />
-                      )}
-                      <span className="flex-1 truncate">
-                        {idx + 1}. {q.title}
-                      </span>
-                      <Badge
-                        variant="outline"
-                        className={`capitalize text-[10px] leading-none py-0.5 px-1.5 ml-2 mt-0.5 ${getDifficultyColor(q.difficulty)}`}
+                    return (
+                      <SidebarMenuItem key={q.id}>
+                        <SidebarMenuButton
+                          isActive={isActive}
+                          onClick={() => onSelect(q.id)}
+                          tooltip={`${part.title} • ${q.title} (${pq.maxMarks}m)`}
+                        >
+                          {isCompleted ? (
+                            <CheckCircle2 className="text-green-500" />
+                          ) : (
+                            <Circle className="text-muted-foreground" />
+                          )}
+                          <span className="flex-1 truncate">
+                            {idx + 1}. {q.title}
+                          </span>
+                          <Badge
+                            variant="outline"
+                            className={`capitalize text-[10px] leading-none py-0.5 px-1.5 ml-2 mt-0.5 ${getDifficultyColor(q.difficulty)}`}
+                          >
+                            {q.difficulty}
+                          </Badge>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    );
+                  })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          ))
+        ) : (
+          <SidebarGroup>
+            <SidebarGroupLabel>Questions</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {questions.map((q, idx) => {
+                  const isActive = activeId === q.id;
+                  const isCompleted = completedQuestionIds.includes(q.id);
+
+                  return (
+                    <SidebarMenuItem key={q.id}>
+                      <SidebarMenuButton
+                        isActive={isActive}
+                        onClick={() => onSelect(q.id)}
+                        tooltip={q.title}
                       >
-                        {q.difficulty}
-                      </Badge>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+                        {isCompleted ? (
+                          <CheckCircle2 className="text-green-500" />
+                        ) : (
+                          <Circle className="text-muted-foreground" />
+                        )}
+                        <span className="flex-1 truncate">
+                          {idx + 1}. {q.title}
+                        </span>
+                        <Badge
+                          variant="outline"
+                          className={`capitalize text-[10px] leading-none py-0.5 px-1.5 ml-2 mt-0.5 ${getDifficultyColor(q.difficulty)}`}
+                        >
+                          {q.difficulty}
+                        </Badge>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  );
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
       </SidebarContent>
       <SidebarRail />
     </Sidebar>

@@ -1,7 +1,15 @@
 "use client";
 
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  RotateCw,
+  ShieldAlert,
+} from "lucide-react";
 import { useQueryState } from "nuqs";
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import {
   checkExamAttendanceStatus,
   getExamTimingSnapshot,
@@ -10,17 +18,16 @@ import {
   SidebarInset,
   SidebarProvider,
 } from "@/components/animate-ui/components/radix/sidebar";
+import { Button } from "@/components/ui/button";
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
-import { toast } from "sonner";
+import type { AssignedExamPart } from "@/lib/coding-parts";
 import type { ExamTimingSnapshot } from "@/lib/exam";
-import { AlertTriangle, Check, Copy, RotateCw, ShieldAlert } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { useExamStore } from "@/stores/exam-store";
 import { useShieldIt } from "@/lib/shieldit/shieldit-client";
+import { useExamStore } from "@/stores/exam-store";
 
 import { CodePlayground } from "./code-playground";
 import { ExamHeader } from "./exam-header";
@@ -44,6 +51,7 @@ export interface Question {
 
 interface IDEShellProps {
   questions: Question[];
+  assignedParts?: AssignedExamPart[];
   user: {
     id: string;
     name: string;
@@ -71,6 +79,7 @@ function formatCountdown(ms: number): string {
 
 export function IDEShell({
   questions,
+  assignedParts,
   user,
   timingSnapshot,
   examTitle,
@@ -97,8 +106,13 @@ export function IDEShell({
   );
 
   const initForExam = useExamStore((s) => s.initForExam);
-  const { violations, isInstalled, isLockdownActive, startLockdown, checkStatus } =
-    useShieldIt(assignmentId);
+  const {
+    violations,
+    isInstalled,
+    isLockdownActive,
+    startLockdown,
+    checkStatus,
+  } = useShieldIt(assignmentId);
 
   const [isCheckingExtension, setIsCheckingExtension] = useState(false);
   const [copiedExtensionsUrl, setCopiedExtensionsUrl] = useState(false);
@@ -116,7 +130,9 @@ export function IDEShell({
         });
       }
     } catch {
-      toast.error("Extension check timed out. Please verify ShieldIt is turned ON.");
+      toast.error(
+        "Extension check timed out. Please verify ShieldIt is turned ON.",
+      );
     } finally {
       setIsCheckingExtension(false);
     }
@@ -127,7 +143,11 @@ export function IDEShell({
     let copied = false;
 
     // 1. Try modern navigator.clipboard (available on HTTPS and localhost)
-    if (typeof navigator !== "undefined" && navigator.clipboard && window.isSecureContext) {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      window.isSecureContext
+    ) {
       try {
         await navigator.clipboard.writeText(textToCopy);
         copied = true;
@@ -159,7 +179,9 @@ export function IDEShell({
       });
       setTimeout(() => setCopiedExtensionsUrl(false), 3000);
     } else {
-      toast.info("Please open chrome://extensions in a new tab to manage extensions.");
+      toast.info(
+        "Please open chrome://extensions in a new tab to manage extensions.",
+      );
     }
   };
 
@@ -168,7 +190,13 @@ export function IDEShell({
     if (isShieldItRequired && isInstalled && !isLockdownActive) {
       startLockdown(assignmentId, false).catch(() => {});
     }
-  }, [isShieldItRequired, isInstalled, isLockdownActive, assignmentId, startLockdown]);
+  }, [
+    isShieldItRequired,
+    isInstalled,
+    isLockdownActive,
+    assignmentId,
+    startLockdown,
+  ]);
 
   useEffect(() => {
     if (violations.length > 0) {
@@ -270,6 +298,7 @@ export function IDEShell({
       <ExamSidebar
         examTitle={examTitle}
         questions={questions}
+        assignedParts={assignedParts}
         activeId={activeQuestionId || activeQuestion.id}
         onSelect={setActiveQuestionId}
         completedQuestionIds={completedQuestionIds}
@@ -300,7 +329,10 @@ export function IDEShell({
                 question={activeQuestion}
                 assignmentId={assignmentId}
                 userId={user.id}
-                isCodingLocked={hardDeadlineReached || (isShieldItRequired && isInstalled === false)}
+                isCodingLocked={
+                  hardDeadlineReached ||
+                  (isShieldItRequired && isInstalled === false)
+                }
                 latestSubmissions={latestSubmissions}
               />
             </ResizablePanel>
@@ -317,14 +349,18 @@ export function IDEShell({
               Security Violation: ShieldIt Proctor Disabled
             </h2>
             <p className="mt-2 max-w-md text-sm text-muted-foreground leading-relaxed">
-              The <strong>ShieldIt</strong> proctoring extension was turned off, disabled, or removed from your browser during an active examination.
+              The <strong>ShieldIt</strong> proctoring extension was turned off,
+              disabled, or removed from your browser during an active
+              examination.
             </p>
             <div className="mt-6 rounded-lg border border-destructive/30 bg-destructive/5 p-4 max-w-lg text-left text-xs space-y-2">
               <p className="font-semibold text-destructive flex items-center gap-1.5">
                 <AlertTriangle className="h-4 w-4" /> Academic Integrity Notice
               </p>
               <p className="text-muted-foreground">
-                Turning off proctoring extensions mid-exam is recorded as an academic integrity violation. The examination environment has been frozen until ShieldIt is re-enabled.
+                Turning off proctoring extensions mid-exam is recorded as an
+                academic integrity violation. The examination environment has
+                been frozen until ShieldIt is re-enabled.
               </p>
             </div>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
@@ -334,8 +370,12 @@ export function IDEShell({
                 className="bg-destructive hover:bg-destructive/90 text-white gap-2 shadow-sm font-medium"
                 onClick={handleManualRecheck}
               >
-                <RotateCw className={`h-4 w-4 ${isCheckingExtension ? "animate-spin" : ""}`} />
-                {isCheckingExtension ? "Checking Status..." : "Re-check Extension Status"}
+                <RotateCw
+                  className={`h-4 w-4 ${isCheckingExtension ? "animate-spin" : ""}`}
+                />
+                {isCheckingExtension
+                  ? "Checking Status..."
+                  : "Re-check Extension Status"}
               </Button>
 
               <Button
@@ -349,15 +389,22 @@ export function IDEShell({
                 ) : (
                   <Copy className="h-4 w-4 text-muted-foreground" />
                 )}
-                {copiedExtensionsUrl ? "Copied chrome://extensions" : "Copy chrome://extensions"}
+                {copiedExtensionsUrl
+                  ? "Copied chrome://extensions"
+                  : "Copy chrome://extensions"}
               </Button>
             </div>
             <div className="mt-4 space-y-1.5 text-xs text-muted-foreground">
               <p>
-                Open a new tab to <code className="bg-muted px-1.5 py-0.5 rounded font-mono select-all">chrome://extensions</code> and toggle <strong>ShieldIt</strong> back ON.
+                Open a new tab to{" "}
+                <code className="bg-muted px-1.5 py-0.5 rounded font-mono select-all">
+                  chrome://extensions
+                </code>{" "}
+                and toggle <strong>ShieldIt</strong> back ON.
               </p>
               <p className="text-emerald-500 font-medium">
-                ⚡ Auto-resumes immediately once ShieldIt is enabled — no page reload required.
+                ⚡ Auto-resumes immediately once ShieldIt is enabled — no page
+                reload required.
               </p>
             </div>
           </div>
