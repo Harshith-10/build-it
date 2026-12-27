@@ -320,7 +320,7 @@ export async function saveMcqAnswer({
     where: eq(mcqAttempts.id, attemptId),
     with: {
       exam: {
-        columns: { durationMinutes: true },
+        columns: { durationMinutes: true, endTime: true },
       },
     },
   });
@@ -332,9 +332,11 @@ export async function saveMcqAnswer({
     return { success: false, error: "Exam already submitted." };
   }
 
+  const resolved = await resolveStudentMcqWindow(attempt.examId, session.user.id);
   const timing = buildMcqTimingSnapshot({
     startedAt: attempt.startedAt,
     durationMinutes: attempt.exam.durationMinutes,
+    windowEndTime: resolved?.effectiveEnd ?? attempt.exam.endTime,
   });
   if (timing?.phase === "expired") {
     const expiredCompletedAt = new Date(
