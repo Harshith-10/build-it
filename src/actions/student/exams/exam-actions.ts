@@ -16,7 +16,10 @@ import {
   userGroupMembers,
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
-import { getExpiredAssignmentCompletedAt } from "@/lib/exam";
+import {
+  getExpiredAssignmentCompletedAt,
+  getLatestEffectiveEndTime,
+} from "@/lib/exam";
 import {
   generateShieldItChallenge,
   verifyShieldItSignature,
@@ -118,11 +121,35 @@ export async function initializeExamSession(
         };
       }
 
-      if (examRecord) {
+      if (existingAssignment.status === "in_progress" && examRecord) {
+        let fallbackEndTime: Date | null = examRecord.endTime;
+
+        // Only resolve per-group slot overrides when `startedAt` is missing.
+        if (!existingAssignment.startedAt) {
+          const userMemberships = await db.query.userGroupMembers.findMany({
+            where: eq(userGroupMembers.userId, userId),
+            columns: { groupId: true },
+          });
+          const userGroupIds = userMemberships.map((m) => m.groupId);
+          if (userGroupIds.length > 0) {
+            const slots = await db.query.examGroups.findMany({
+              where: and(
+                eq(examGroups.examId, examId),
+                inArray(examGroups.groupId, userGroupIds),
+              ),
+              columns: { endTime: true },
+            });
+            fallbackEndTime = getLatestEffectiveEndTime(
+              examRecord.endTime,
+              slots.map((s) => s.endTime),
+            );
+          }
+        }
+
         const completedAt = getExpiredAssignmentCompletedAt({
           startedAt: existingAssignment.startedAt,
           durationMinutes: examRecord.durationMinutes,
-          fallbackEndTime: examRecord.endTime,
+          fallbackEndTime,
         });
         if (completedAt) {
           await db

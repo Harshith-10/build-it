@@ -26,6 +26,7 @@ import {
   resolveQuestionType,
   validateMcqPoolSplit,
 } from "@/lib/mcq";
+import { finalizeExpiredMcqAttempts } from "@/lib/mcq-finalization";
 
 export type McqGroupAssignmentInput = {
   groupId: string;
@@ -1091,6 +1092,8 @@ export async function getMcqSubmissions({
   if (!access.ok) {
     return { success: false as const, error: access.error };
   }
+
+  await finalizeExpiredMcqAttempts(examId);
 
   const members = await db.query.userGroupMembers.findMany({
     where: inArray(userGroupMembers.groupId, access.targetGroupIds),

@@ -145,6 +145,82 @@ export function getLatestEffectiveEndTime(
   return latestMs !== null ? new Date(latestMs) : null;
 }
 
+export const AUTO_SUBMIT_MAX_ATTEMPTS = 5;
+export const AUTO_SUBMIT_BASE_RETRY_MS = 3000;
+export const AUTO_SUBMIT_MAX_RETRY_MS = 30000;
+
+/**
+ * Returns the exponential backoff delay before the next client auto-submit retry,
+ * or `null` when retry attempts are exhausted.
+ */
+export function getAutoSubmitRetryDelayMs(
+  attemptNumber: number,
+  {
+    maxAttempts = AUTO_SUBMIT_MAX_ATTEMPTS,
+    baseDelayMs = AUTO_SUBMIT_BASE_RETRY_MS,
+    maxDelayMs = AUTO_SUBMIT_MAX_RETRY_MS,
+  }: {
+    maxAttempts?: number;
+    baseDelayMs?: number;
+    maxDelayMs?: number;
+  } = {},
+): number | null {
+  if (attemptNumber >= maxAttempts) {
+    return null;
+  }
+  const exponent = Math.max(0, attemptNumber - 1);
+  return Math.min(maxDelayMs, baseDelayMs * 2 ** exponent);
+}
+
+/**
+ * Decides how client auto-submit should behave after a failed `finish` attempt.
+ */
+export function resolveAutoSubmitRetry({
+  attemptNumber,
+  isEarlyRejection,
+  maxAttempts = AUTO_SUBMIT_MAX_ATTEMPTS,
+  baseDelayMs = AUTO_SUBMIT_BASE_RETRY_MS,
+  maxDelayMs = AUTO_SUBMIT_MAX_RETRY_MS,
+}: {
+  attemptNumber: number;
+  isEarlyRejection: boolean;
+  maxAttempts?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+}): {
+  shouldRetry: boolean;
+  nextAttemptCount: number;
+  delayMs: number | null;
+} {
+  if (isEarlyRejection) {
+    return {
+      shouldRetry: true,
+      nextAttemptCount: 0,
+      delayMs: 0,
+    };
+  }
+
+  const delayMs = getAutoSubmitRetryDelayMs(attemptNumber, {
+    maxAttempts,
+    baseDelayMs,
+    maxDelayMs,
+  });
+
+  if (delayMs === null) {
+    return {
+      shouldRetry: false,
+      nextAttemptCount: attemptNumber,
+      delayMs: null,
+    };
+  }
+
+  return {
+    shouldRetry: true,
+    nextAttemptCount: attemptNumber,
+    delayMs,
+  };
+}
+
 export function getExamQuestionCount(exam: ExamQuestionCountSource): number {
   const config = asRecord(exam.strategyConfig);
 

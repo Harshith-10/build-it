@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { finishExam } from "@/actions/student/exams/exam-lifecycle";
+import { resolveAutoSubmitRetry } from "@/lib/exam";
 import { clearExamStorage } from "@/stores/exam-store";
 import { stopShieldItLockdown } from "@/lib/shieldit/shieldit-client";
 import { SidebarTrigger } from "@/components/animate-ui/components/radix/sidebar";
@@ -57,17 +58,31 @@ export function ExamHeader({
     };
   }, []);
 
-  const scheduleAutoSubmitRetry = useCallback(() => {
-    if (autoSubmitAttemptsRef.current >= 5) return;
-    if (retryTimerRef.current) {
-      clearTimeout(retryTimerRef.current);
-    }
-    const delayMs = Math.min(30000, 3000 * 2 ** (autoSubmitAttemptsRef.current - 1));
-    retryTimerRef.current = setTimeout(() => {
-      retryTimerRef.current = null;
-      setHasAutoSubmitted(false);
-    }, delayMs);
-  }, []);
+  const scheduleAutoSubmitRetry = useCallback(
+    (isEarlyRejection: boolean) => {
+      const decision = resolveAutoSubmitRetry({
+        attemptNumber: autoSubmitAttemptsRef.current,
+        isEarlyRejection,
+      });
+      autoSubmitAttemptsRef.current = decision.nextAttemptCount;
+      if (!decision.shouldRetry || decision.delayMs === null) return;
+
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+      }
+
+      if (decision.delayMs === 0) {
+        setHasAutoSubmitted(false);
+        return;
+      }
+
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        setHasAutoSubmitted(false);
+      }, decision.delayMs);
+    },
+    [],
+  );
 
   const submitExam = useCallback(
     async (force: boolean = false) => {
@@ -101,18 +116,15 @@ export function ExamHeader({
 
         // If auto-submit was rejected as early, retry on next tick; otherwise retry with backoff.
         if (force) {
-          if (result.timing?.timing?.phase === "before_deadline") {
-            autoSubmitAttemptsRef.current = 0;
-            setHasAutoSubmitted(false);
-          } else {
-            scheduleAutoSubmitRetry();
-          }
+          scheduleAutoSubmitRetry(
+            result.timing?.timing?.phase === "before_deadline",
+          );
         }
         setIsFinishing(false);
       } catch {
         toast.error("Network error while submitting exam. Retrying...");
         if (force) {
-          scheduleAutoSubmitRetry();
+          scheduleAutoSubmitRetry(false);
         }
         setIsFinishing(false);
       }

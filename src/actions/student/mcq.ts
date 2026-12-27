@@ -21,6 +21,7 @@ import {
   buildAssignedMcqSlots,
   buildMcqTimingSnapshot,
   deriveMcqExamStatus,
+  getExpiredMcqAttemptCompletedAt,
   type McqShuffleMode,
   normalizeMcqSelectedOptions,
   resolveCorrectOptions,
@@ -228,6 +229,23 @@ export async function initializeMcqAttempt(examId: string): Promise<{
         redirectPath: `/mcq/${examId}/results`,
       };
     }
+
+    if (existing.status === "in_progress") {
+      const completedAt = getExpiredMcqAttemptCompletedAt({
+        startedAt: existing.startedAt,
+        durationMinutes: exam.durationMinutes,
+        windowEndTime: effectiveEnd,
+      });
+      if (completedAt) {
+        await gradeAndFinalizeMcqAttempt(existing.id);
+        return {
+          success: true,
+          alreadyCompleted: true,
+          redirectPath: `/mcq/${examId}/results`,
+        };
+      }
+    }
+
     return { success: true, attemptId: existing.id };
   }
 
@@ -318,6 +336,7 @@ export async function saveMcqAnswer({
     durationMinutes: attempt.exam.durationMinutes,
   });
   if (timing?.phase === "expired") {
+    await gradeAndFinalizeMcqAttempt(attemptId);
     return { success: false, error: "Exam time has expired." };
   }
 
