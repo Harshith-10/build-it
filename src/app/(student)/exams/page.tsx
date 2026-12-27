@@ -16,7 +16,11 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { db } from "@/db";
 import { examAssignments, examGroups, userGroupMembers, exams } from "@/db/schema";
 import { auth } from "@/lib/auth";
-import { buildExamTimingSnapshot, getExamQuestionCount } from "@/lib/exam";
+import {
+  getExamQuestionCount,
+  getExpiredAssignmentCompletedAt,
+  getLatestEffectiveEndTime,
+} from "@/lib/exam";
 import { ExamCardAction } from "./exam-card-action";
 
 function getStatusColor(status: "upcoming" | "active" | "ended") {
@@ -111,13 +115,18 @@ export default async function ExamsPage() {
 
       const assignment = assignmentMap.get(exam.id);
       const assignmentStatus = assignment?.status;
+      const fallbackEndTime = getLatestEffectiveEndTime(
+        exam.endTime,
+        exam.groups.map((groupAssignment) => groupAssignment.endTime),
+      );
       const isAttemptExpired =
         assignmentStatus === "in_progress" &&
-        buildExamTimingSnapshot({
+        getExpiredAssignmentCompletedAt({
           startedAt: assignment?.startedAt,
           durationMinutes: exam.durationMinutes,
+          fallbackEndTime,
           now,
-        })?.phase === "expired";
+        }) !== null;
 
       return {
         ...exam,
