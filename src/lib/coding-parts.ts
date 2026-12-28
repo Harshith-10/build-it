@@ -19,9 +19,16 @@ export interface CodingAssessmentPart {
   totalMarks: number;
 }
 
+export interface ExternalIndividualAssignment {
+  studentId: string;
+  facultyId?: string | null;
+}
+
 export interface MultiPartStrategyConfig {
   parts: CodingAssessmentPart[];
   collectionIds: string[];
+  individualAssignments?: ExternalIndividualAssignment[];
+  attendancePostedScopes?: string[];
 }
 
 export interface AssignedExamPartQuestion {
@@ -319,6 +326,66 @@ export function getMultiPartStrategyParts(
   }
 
   return record.parts as CodingAssessmentPart[];
+}
+
+export function getIndividualAssignmentsFromConfig(
+  strategyConfig: unknown,
+): ExternalIndividualAssignment[] {
+  if (
+    !strategyConfig ||
+    typeof strategyConfig !== "object" ||
+    Array.isArray(strategyConfig)
+  ) {
+    return [];
+  }
+  const raw = (strategyConfig as { individualAssignments?: unknown })
+    .individualAssignments;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const result: ExternalIndividualAssignment[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const studentId =
+      typeof (item as { studentId?: unknown }).studentId === "string"
+        ? (item as { studentId: string }).studentId.trim()
+        : "";
+    if (!studentId || seen.has(studentId)) continue;
+    seen.add(studentId);
+    const facultyIdRaw = (item as { facultyId?: unknown }).facultyId;
+    const facultyId =
+      typeof facultyIdRaw === "string" && facultyIdRaw.trim().length > 0
+        ? facultyIdRaw.trim()
+        : null;
+    result.push({ studentId, facultyId });
+  }
+  return result;
+}
+
+export function getAttendancePostedScopesFromConfig(
+  strategyConfig: unknown,
+): string[] {
+  if (
+    !strategyConfig ||
+    typeof strategyConfig !== "object" ||
+    Array.isArray(strategyConfig)
+  ) {
+    return [];
+  }
+  const raw = (strategyConfig as { attendancePostedScopes?: unknown })
+    .attendancePostedScopes;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return Array.from(
+    new Set(
+      raw.filter(
+        (v): v is string => typeof v === "string" && v.trim().length > 0,
+      ),
+    ),
+  );
 }
 
 export interface SubmissionScoreInput {

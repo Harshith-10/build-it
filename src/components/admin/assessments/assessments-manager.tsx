@@ -16,8 +16,11 @@ import {
   ChevronDown,
   Code2,
   Eye,
+  FileSpreadsheet,
+  FileText,
   FlaskConical,
   Folder,
+  Globe,
   GraduationCap,
   Loader2,
   MoreHorizontal,
@@ -27,6 +30,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  UserPlus,
   Users,
 } from "lucide-react";
 import Link from "next/link";
@@ -36,17 +40,24 @@ import { toast } from "sonner";
 
 import {
   createCodingFolder,
+  createExternalFolder,
   deleteAssessment,
   deleteCodingFolder,
+  deleteExternalFolder,
   getAssessments,
   getAssessmentsSummary,
   getAvailableCollections,
   getAvailableFaculty,
   getAvailableGroups,
   getAvailableLabs,
+  getAvailableStudents,
   getCodingFolders,
+  getExternalAssessmentExcelReport,
+  getExternalAssessmentViewReport,
+  getExternalFolders,
   type UpsertAssessmentInput,
   updateCodingFolder,
+  updateExternalFolder,
   upsertAssessment,
 } from "@/actions/admin/assessments";
 import { createLab } from "@/actions/admin/labs";
@@ -105,21 +116,66 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import type { AssessmentCategory } from "@/lib/assessments";
 import {
   type CodingAssessmentPart,
+  type ExternalIndividualAssignment,
   computeDifficultyMixTotalMarks,
   computeExamTotalMarksFromParts,
+  getIndividualAssignmentsFromConfig,
   getMultiPartStrategyParts,
   roundMarks,
   validateCodingAssessmentParts,
 } from "@/lib/coding-parts";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
+import { exportExamCdcReportPDF } from "@/lib/export-exam-cdc-pdf";
 import {
   CodingPartsBuilder,
   createDefaultCodingPart,
 } from "./coding-parts-builder";
 
-type AssessmentCategory = "lab_assessment" | "coding_assessment";
+const CUSTOM_FOLDER_META: Record<
+  "coding_assessment" | "external_assessment",
+  {
+    label: string;
+    shortLabel: string;
+    singularAssessmentLabel: string;
+    folderTypeLabel: string;
+    placeholderName: string;
+    placeholderDesc: string;
+    emptyDescription: string;
+    badgeBgClass: string;
+    iconTextClass: string;
+    queryString: string;
+  }
+> = {
+  coding_assessment: {
+    label: "Coding Assessments",
+    shortLabel: "Coding",
+    singularAssessmentLabel: "Coding Assessment",
+    folderTypeLabel: "Coding Folder",
+    placeholderName: "e.g. Level 1 or Basic Algorithms",
+    placeholderDesc: "Optional description of this level or track...",
+    emptyDescription:
+      "Create a folder (e.g. Level 1, Level 2) and assign faculty to student sections.",
+    badgeBgClass: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-400",
+    iconTextClass: "text-cyan-500",
+    queryString: "?category=coding_assessment",
+  },
+  external_assessment: {
+    label: "External Assessments",
+    shortLabel: "External",
+    singularAssessmentLabel: "External Assessment",
+    folderTypeLabel: "External Folder",
+    placeholderName: "e.g. External Practical 1 or Sem End Exam",
+    placeholderDesc: "Optional description of this external assessment track...",
+    emptyDescription:
+      "Create a folder to organize external assessments and assign faculty to student sections.",
+    badgeBgClass: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+    iconTextClass: "text-amber-500",
+    queryString: "?category=external_assessment",
+  },
+};
 
 type AssessmentItem = Awaited<ReturnType<typeof getAssessments>>[number];
 type SummaryData = Awaited<ReturnType<typeof getAssessmentsSummary>>;
@@ -238,16 +294,19 @@ export function AssessmentsManager({
   const [loadingList, setLoadingList] = useState(Boolean(folderId));
   const [labSearchQuery, setLabSearchQuery] = useState("");
 
-  // Coding folder state
-  const [selectedCodingFolder, setSelectedCodingFolder] = useState<any | null>(
-    initialCategory === "coding_assessment" ? initialFolder : null,
+  // Custom folder state (Coding & External assessments)
+  const [selectedCustomFolder, setSelectedCustomFolder] = useState<any | null>(
+    initialCategory !== "lab_assessment" ? initialFolder : null,
   );
   const [availableCodingFolders, setAvailableCodingFolders] = useState<any[]>(
     [],
   );
-  const [codingFolderSearchQuery, setCodingFolderSearchQuery] = useState("");
-  const [createCodingFolderOpen, setCreateCodingFolderOpen] = useState(false);
-  const [editingCodingFolder, setEditingCodingFolder] = useState<any | null>(
+  const [availableExternalFolders, setAvailableExternalFolders] = useState<
+    any[]
+  >([]);
+  const [customFolderSearchQuery, setCustomFolderSearchQuery] = useState("");
+  const [createCustomFolderOpen, setCreateCustomFolderOpen] = useState(false);
+  const [editingCustomFolder, setEditingCustomFolder] = useState<any | null>(
     null,
   );
   const [deleteFolderTargetId, setDeleteFolderTargetId] = useState<
@@ -272,6 +331,7 @@ export function AssessmentsManager({
   const [availableCollections, setAvailableCollections] = useState<any[]>([]);
   const [availableGroups, setAvailableGroups] = useState<any[]>([]);
   const [availableFaculty, setAvailableFaculty] = useState<any[]>([]);
+  const [availableStudents, setAvailableStudents] = useState<any[]>([]);
 
   useEffect(() => {
     setSelectedCategory(initialCategory);
@@ -285,17 +345,17 @@ export function AssessmentsManager({
   useEffect(() => {
     if (!folderId) {
       setSelectedLab(null);
-      setSelectedCodingFolder(null);
+      setSelectedCustomFolder(null);
       setAssessments([]);
       return;
     }
 
-    if (initialCategory === "coding_assessment") {
+    if (initialCategory !== "lab_assessment") {
       setSelectedLab(null);
-      setSelectedCodingFolder((prev: any) => prev ?? initialFolder);
-      loadAssessmentsList("coding_assessment", folderId);
+      setSelectedCustomFolder((prev: any) => prev ?? initialFolder);
+      loadAssessmentsList(initialCategory, folderId);
     } else {
-      setSelectedCodingFolder(null);
+      setSelectedCustomFolder(null);
       setSelectedLab((prev: any) => prev ?? initialFolder);
       loadAssessmentsList("lab_assessment", folderId);
     }
@@ -317,24 +377,38 @@ export function AssessmentsManager({
   async function loadLookups() {
     try {
       setLoadingLookups(true);
-      const [labs, collections, groups, faculty, codingFolders] =
-        await Promise.all([
-          getAvailableLabs(),
-          getAvailableCollections(),
-          getAvailableGroups(),
-          getAvailableFaculty(),
-          getCodingFolders(),
-        ]);
+      const [
+        labs,
+        collections,
+        groups,
+        faculty,
+        students,
+        codingFolders,
+        externalFolders,
+      ] = await Promise.all([
+        getAvailableLabs(),
+        getAvailableCollections(),
+        getAvailableGroups(),
+        getAvailableFaculty(),
+        getAvailableStudents(),
+        getCodingFolders(),
+        getExternalFolders(),
+      ]);
       setAvailableLabs(labs);
       setAvailableCollections(collections);
       setAvailableGroups(groups);
       setAvailableFaculty(faculty);
+      setAvailableStudents(students);
       setAvailableCodingFolders(codingFolders);
+      setAvailableExternalFolders(externalFolders);
 
       if (folderId) {
         if (initialCategory === "coding_assessment") {
           const match = codingFolders.find((f) => f.id === folderId);
-          if (match) setSelectedCodingFolder(match);
+          if (match) setSelectedCustomFolder(match);
+        } else if (initialCategory === "external_assessment") {
+          const match = externalFolders.find((f) => f.id === folderId);
+          if (match) setSelectedCustomFolder(match);
         } else {
           const match = labs.find((l) => l.id === folderId);
           if (match) setSelectedLab(match);
@@ -355,7 +429,7 @@ export function AssessmentsManager({
         folderId ||
         (type === "lab_assessment"
           ? selectedLab?.id
-          : selectedCodingFolder?.id);
+          : selectedCustomFolder?.id);
       const list = await getAssessments({
         type,
         labId: targetLabId,
@@ -375,8 +449,8 @@ export function AssessmentsManager({
       const res = await deleteAssessment(deleteTargetId);
       if (res.success) {
         toast.success("Assessment deleted successfully");
-        if (selectedCategory === "coding_assessment" && selectedCodingFolder) {
-          loadAssessmentsList("coding_assessment", selectedCodingFolder.id);
+        if (selectedCategory !== "lab_assessment" && selectedCustomFolder) {
+          loadAssessmentsList(selectedCategory, selectedCustomFolder.id);
         } else if (selectedLab) {
           loadAssessmentsList("lab_assessment", selectedLab.id);
         }
@@ -392,14 +466,72 @@ export function AssessmentsManager({
     }
   }
 
-  async function handleDeleteCodingFolder() {
-    if (!deleteFolderTargetId) return;
+  async function handleAdminViewReport(assessmentId: string) {
+    const toastId = toast.loading("Generating PDF report...");
     try {
-      const res = await deleteCodingFolder(deleteFolderTargetId);
+      const res = await getExternalAssessmentViewReport(assessmentId);
+      if (!res.success || !res.data) {
+        toast.error(res.error || "Failed to generate report", {
+          id: toastId,
+        });
+        return;
+      }
+      await exportExamCdcReportPDF(res.data);
+      toast.success("Report PDF downloaded!", { id: toastId });
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to generate PDF report",
+        { id: toastId },
+      );
+    }
+  }
+
+  async function handleAdminGetReport(assessmentId: string) {
+    const toastId = toast.loading("Generating Excel report...");
+    try {
+      const res = await getExternalAssessmentExcelReport(assessmentId);
+      if (!res.success || !res.base64) {
+        toast.error(res.error || "Failed to generate report", {
+          id: toastId,
+        });
+        return;
+      }
+      const byteCharacters = atob(res.base64);
+      const byteNumbers = new Array(byteCharacters.length);
+      for (let i = 0; i < byteCharacters.length; i++) {
+        byteNumbers[i] = byteCharacters.charCodeAt(i);
+      }
+      const blob = new Blob([new Uint8Array(byteNumbers)], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = res.filename || "External_Assessment_Report.xlsx";
+      link.click();
+      URL.revokeObjectURL(url);
+      toast.success("Report Excel downloaded!", { id: toastId });
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to download Excel report",
+        { id: toastId },
+      );
+    }
+  }
+
+  async function handleDeleteCustomFolder() {
+    if (!deleteFolderTargetId || selectedCategory === "lab_assessment") return;
+    try {
+      const res =
+        selectedCategory === "external_assessment"
+          ? await deleteExternalFolder(deleteFolderTargetId)
+          : await deleteCodingFolder(deleteFolderTargetId);
       if (res.success) {
         toast.success("Folder and its assessments deleted successfully");
-        if (selectedCodingFolder?.id === deleteFolderTargetId) {
-          router.push("/admin/assessments?category=coding_assessment");
+        if (selectedCustomFolder?.id === deleteFolderTargetId) {
+          router.push(
+            `/admin/assessments${CUSTOM_FOLDER_META[selectedCategory].queryString}`,
+          );
         }
         loadLookups();
         loadSummary();
@@ -545,8 +677,8 @@ export function AssessmentsManager({
           const item = row.original.raw;
           const activeFolderId =
             folderId ||
-            (selectedCategory === "coding_assessment"
-              ? selectedCodingFolder?.id
+            (selectedCategory !== "lab_assessment"
+              ? selectedCustomFolder?.id
               : selectedLab?.id);
           return (
             <DropdownMenu>
@@ -566,6 +698,22 @@ export function AssessmentsManager({
                       Submissions
                     </Link>
                   </DropdownMenuItem>
+                )}
+                {item.assessmentType === "external_assessment" && (
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => handleAdminViewReport(item.id)}
+                    >
+                      <FileText className="w-4 h-4 mr-2" />
+                      View Report
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => handleAdminGetReport(item.id)}
+                    >
+                      <FileSpreadsheet className="w-4 h-4 mr-2" />
+                      Get Report
+                    </DropdownMenuItem>
+                  </>
                 )}
                 {isAdmin && (
                   <>
@@ -597,7 +745,7 @@ export function AssessmentsManager({
       isAdmin,
       folderId,
       selectedCategory,
-      selectedCodingFolder?.id,
+      selectedCustomFolder?.id,
       selectedLab?.id,
     ],
   );
@@ -630,16 +778,26 @@ export function AssessmentsManager({
         lab.description.toLowerCase().includes(labSearchQuery.toLowerCase())),
   );
 
-  const filteredCodingFolders = availableCodingFolders.filter(
+  const activeCustomFolders =
+    selectedCategory === "external_assessment"
+      ? availableExternalFolders
+      : availableCodingFolders;
+
+  const filteredCustomFolders = activeCustomFolders.filter(
     (folder) =>
       folder.name
         .toLowerCase()
-        .includes(codingFolderSearchQuery.toLowerCase()) ||
+        .includes(customFolderSearchQuery.toLowerCase()) ||
       (folder.description &&
         folder.description
           .toLowerCase()
-          .includes(codingFolderSearchQuery.toLowerCase())),
+          .includes(customFolderSearchQuery.toLowerCase())),
   );
+
+  const activeCustomMeta =
+    selectedCategory !== "lab_assessment"
+      ? CUSTOM_FOLDER_META[selectedCategory]
+      : null;
 
   return (
     <div className="flex flex-1 flex-col gap-5 min-h-0 h-full w-full">
@@ -672,6 +830,7 @@ export function AssessmentsManager({
           <button
             type="button"
             onClick={() => {
+              setCustomFolderSearchQuery("");
               if (folderId) {
                 router.push("/admin/assessments?category=coding_assessment");
               } else {
@@ -691,6 +850,32 @@ export function AssessmentsManager({
               {loadingLookups ? "-" : availableCodingFolders.length}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCustomFolderSearchQuery("");
+              if (folderId) {
+                router.push("/admin/assessments?category=external_assessment");
+              } else {
+                setSelectedCategory("external_assessment");
+                router.replace(
+                  "/admin/assessments?category=external_assessment",
+                );
+              }
+            }}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+              selectedCategory === "external_assessment"
+                ? "bg-background text-foreground shadow-xs font-semibold"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Globe className="h-3.5 w-3.5 text-amber-500" />
+            External Assessments
+            <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 font-normal">
+              {loadingLookups ? "-" : availableExternalFolders.length}
+            </span>
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -706,13 +891,13 @@ export function AssessmentsManager({
           )}
 
           {isAdmin &&
-            selectedCategory === "coding_assessment" &&
-            !selectedCodingFolder && (
+            selectedCategory !== "lab_assessment" &&
+            !selectedCustomFolder && (
               <Button
                 size="sm"
                 onClick={() => {
-                  setEditingCodingFolder(null);
-                  setCreateCodingFolderOpen(true);
+                  setEditingCustomFolder(null);
+                  setCreateCustomFolderOpen(true);
                 }}
                 className="gap-1.5 h-8 text-xs font-normal"
               >
@@ -738,8 +923,9 @@ export function AssessmentsManager({
             )}
 
           {isAdmin &&
-            selectedCategory === "coding_assessment" &&
-            selectedCodingFolder && (
+            selectedCategory !== "lab_assessment" &&
+            selectedCustomFolder &&
+            activeCustomMeta && (
               <Button
                 size="sm"
                 onClick={() => {
@@ -749,7 +935,7 @@ export function AssessmentsManager({
                 className="gap-1.5 h-8 text-xs font-normal"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Create Coding Assessment
+                Create {activeCustomMeta.singularAssessmentLabel}
               </Button>
             )}
 
@@ -760,12 +946,12 @@ export function AssessmentsManager({
               loadLookups();
               loadSummary();
               if (
-                selectedCategory === "coding_assessment" &&
-                selectedCodingFolder
+                selectedCategory !== "lab_assessment" &&
+                selectedCustomFolder
               ) {
                 loadAssessmentsList(
-                  "coding_assessment",
-                  selectedCodingFolder.id,
+                  selectedCategory,
+                  selectedCustomFolder.id,
                 );
               } else if (selectedLab) {
                 loadAssessmentsList("lab_assessment", selectedLab.id);
@@ -885,132 +1071,143 @@ export function AssessmentsManager({
         </div>
       )}
 
-      {/* ─── CODING ASSESSMENTS: FOLDERS VIEW (FIRST PAGE) ────────────────── */}
-      {selectedCategory === "coding_assessment" && !selectedCodingFolder && (
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <p className="text-xs text-muted-foreground">
-              {filteredCodingFolders.length} folder
-              {filteredCodingFolders.length !== 1 ? "s" : ""}
-            </p>
+      {/* ─── CODING & EXTERNAL ASSESSMENTS: FOLDERS VIEW (FIRST PAGE) ─────── */}
+      {selectedCategory !== "lab_assessment" &&
+        !selectedCustomFolder &&
+        activeCustomMeta && (
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-muted-foreground">
+                {filteredCustomFolders.length} folder
+                {filteredCustomFolders.length !== 1 ? "s" : ""}
+              </p>
 
-            {availableCodingFolders.length > 2 && (
-              <div className="relative w-full sm:w-60">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                <Input
-                  placeholder="Search folders..."
-                  value={codingFolderSearchQuery}
-                  onChange={(e) => setCodingFolderSearchQuery(e.target.value)}
-                  className="pl-8 h-8 text-xs w-full"
-                />
+              {activeCustomFolders.length > 2 && (
+                <div className="relative w-full sm:w-60">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    placeholder="Search folders..."
+                    value={customFolderSearchQuery}
+                    onChange={(e) => setCustomFolderSearchQuery(e.target.value)}
+                    className="pl-8 h-8 text-xs w-full"
+                  />
+                </div>
+              )}
+            </div>
+
+            {filteredCustomFolders.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
+                {selectedCategory === "external_assessment" ? (
+                  <Globe className="h-8 w-8 text-muted-foreground/60 mb-2" />
+                ) : (
+                  <Code2 className="h-8 w-8 text-muted-foreground/60 mb-2" />
+                )}
+                <p className="text-sm font-medium text-foreground">
+                  No {activeCustomMeta.shortLabel.toLowerCase()} folders found
+                </p>
+                <p className="text-xs text-muted-foreground mt-1 mb-4">
+                  {activeCustomMeta.emptyDescription}
+                </p>
+                {isAdmin && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setEditingCustomFolder(null);
+                      setCreateCustomFolderOpen(true);
+                    }}
+                    className="gap-1.5 text-xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Create Folder
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {filteredCustomFolders.map((folder) => (
+                  <div
+                    key={folder.id}
+                    className="border rounded-lg p-4 flex flex-col gap-3 hover:border-primary/50 focus-within:ring-2 focus-within:ring-ring transition-colors cursor-pointer min-w-0 bg-card group relative"
+                  >
+                    <Link
+                      href={`/admin/assessments/${folder.id}`}
+                      aria-label={`Open ${folder.name}`}
+                      className="absolute inset-0 rounded-lg focus:outline-none"
+                    />
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <div
+                          className={`p-2 rounded-md shrink-0 mt-0.5 ${activeCustomMeta.badgeBgClass}`}
+                        >
+                          {selectedCategory === "external_assessment" ? (
+                            <Globe className="h-4 w-4" />
+                          ) : (
+                            <Code2 className="h-4 w-4" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <span className="font-semibold text-sm break-words text-foreground">
+                            {folder.name}
+                          </span>
+                          {folder.description && (
+                            <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">
+                              {folder.description}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {isAdmin && (
+                        <div className="relative z-10 flex items-center gap-1 shrink-0">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                            onClick={() => {
+                              setEditingCustomFolder(folder);
+                              setCreateCustomFolderOpen(true);
+                            }}
+                            title="Edit Folder"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                            onClick={() => setDeleteFolderTargetId(folder.id)}
+                            title="Delete Folder"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between mt-auto pt-2 border-t text-xs text-muted-foreground">
+                      <span>
+                        {folder.assessmentsCount ?? 0} assessment
+                        {(folder.assessmentsCount ?? 0) !== 1 ? "s" : ""}
+                      </span>
+                      {folder.activeAssessmentsCount > 0 ? (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                          {folder.activeAssessmentsCount} active
+                        </span>
+                      ) : (
+                        <span className="group-hover:text-primary transition-colors">
+                          Open Folder &rarr;
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>
+        )}
 
-          {filteredCodingFolders.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
-              <Code2 className="h-8 w-8 text-muted-foreground/60 mb-2" />
-              <p className="text-sm font-medium text-foreground">
-                No coding folders found
-              </p>
-              <p className="text-xs text-muted-foreground mt-1 mb-4">
-                Create a folder (e.g. Level 1, Level 2) and assign faculty to
-                student sections.
-              </p>
-              {isAdmin && (
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setEditingCodingFolder(null);
-                    setCreateCodingFolderOpen(true);
-                  }}
-                  className="gap-1.5 text-xs"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Create Folder
-                </Button>
-              )}
-            </div>
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {filteredCodingFolders.map((folder) => (
-                <div
-                  key={folder.id}
-                  className="border rounded-lg p-4 flex flex-col gap-3 hover:border-primary/50 focus-within:ring-2 focus-within:ring-ring transition-colors cursor-pointer min-w-0 bg-card group relative"
-                >
-                  <Link
-                    href={`/admin/assessments/${folder.id}`}
-                    aria-label={`Open ${folder.name}`}
-                    className="absolute inset-0 rounded-lg focus:outline-none"
-                  />
-                  <div className="flex items-start justify-between gap-2 min-w-0">
-                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                      <div className="p-2 rounded-md bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 shrink-0 mt-0.5">
-                        <Code2 className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <span className="font-semibold text-sm break-words text-foreground">
-                          {folder.name}
-                        </span>
-                        {folder.description && (
-                          <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">
-                            {folder.description}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-
-                    {isAdmin && (
-                      <div className="relative z-10 flex items-center gap-1 shrink-0">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                          onClick={() => {
-                            setEditingCodingFolder(folder);
-                            setCreateCodingFolderOpen(true);
-                          }}
-                          title="Edit Folder"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                          onClick={() => setDeleteFolderTargetId(folder.id)}
-                          title="Delete Folder"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between mt-auto pt-2 border-t text-xs text-muted-foreground">
-                    <span>
-                      {folder.assessmentsCount ?? 0} assessment
-                      {(folder.assessmentsCount ?? 0) !== 1 ? "s" : ""}
-                    </span>
-                    {folder.activeAssessmentsCount > 0 ? (
-                      <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                        {folder.activeAssessmentsCount} active
-                      </span>
-                    ) : (
-                      <span className="group-hover:text-primary transition-colors">
-                        Open Folder &rarr;
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ─── 3. INSIDE LAB OR CODING ASSESSMENTS: DATA TABLE VIEW ──────────── */}
-      {((selectedCategory === "coding_assessment" && selectedCodingFolder) ||
+      {/* ─── 3. INSIDE FOLDER: DATA TABLE VIEW ──────────────────────────────── */}
+      {((selectedCategory !== "lab_assessment" && selectedCustomFolder) ||
         (selectedCategory === "lab_assessment" && selectedLab)) && (
         <div className="flex flex-1 flex-col gap-4 min-h-0 h-full w-full">
           {/* Table Toolbar: Search & View Options */}
@@ -1088,7 +1285,7 @@ export function AssessmentsManager({
                         <p className="text-xs text-muted-foreground">
                           {selectedCategory === "lab_assessment"
                             ? `No assessments created in ${selectedLab?.name || "this lab"} yet.`
-                            : "No coding assessments created yet."}
+                            : `No ${activeCustomMeta?.shortLabel.toLowerCase() || "coding"} assessments created yet.`}
                         </p>
                       </div>
                     </TableCell>
@@ -1120,8 +1317,8 @@ export function AssessmentsManager({
         fixedLabId={
           editingAssessment
             ? null
-            : selectedCategory === "coding_assessment"
-              ? selectedCodingFolder?.id || null
+            : selectedCategory !== "lab_assessment"
+              ? selectedCustomFolder?.id || null
               : selectedLab?.id || null
         }
         categoryType={
@@ -1131,16 +1328,15 @@ export function AssessmentsManager({
         }
         availableLabs={availableLabs}
         availableCodingFolders={availableCodingFolders}
+        availableExternalFolders={availableExternalFolders}
         availableCollections={availableCollections}
         availableGroups={availableGroups}
         availableFaculty={availableFaculty}
+        availableStudents={availableStudents}
         onSaved={() => {
           setFormOpen(false);
-          if (
-            selectedCategory === "coding_assessment" &&
-            selectedCodingFolder
-          ) {
-            loadAssessmentsList("coding_assessment", selectedCodingFolder.id);
+          if (selectedCategory !== "lab_assessment" && selectedCustomFolder) {
+            loadAssessmentsList(selectedCategory, selectedCustomFolder.id);
           } else if (selectedLab) {
             loadAssessmentsList("lab_assessment", selectedLab.id);
           }
@@ -1149,7 +1345,7 @@ export function AssessmentsManager({
         }}
       />
 
-      {/* ─── CONFIRM DELETE CODING FOLDER ───────────────────────────────────── */}
+      {/* ─── CONFIRM DELETE CUSTOM FOLDER ───────────────────────────────────── */}
       <AlertDialog
         open={Boolean(deleteFolderTargetId)}
         onOpenChange={(open) => !open && setDeleteFolderTargetId(null)}
@@ -1157,10 +1353,11 @@ export function AssessmentsManager({
         <AlertDialogContent className="w-[95vw] sm:max-w-md p-4 sm:p-6">
           <AlertDialogHeader>
             <AlertDialogTitle className="text-base sm:text-lg">
-              Delete Coding Folder
+              Delete {activeCustomMeta?.folderTypeLabel || "Folder"}
             </AlertDialogTitle>
             <AlertDialogDescription className="text-xs sm:text-sm">
-              Are you sure you want to delete this folder? All coding
+              Are you sure you want to delete this folder? All{" "}
+              {activeCustomMeta?.shortLabel.toLowerCase() || "coding"}{" "}
               assessments and student assignments inside this folder will also
               be deleted. This action cannot be undone.
             </AlertDialogDescription>
@@ -1170,7 +1367,7 @@ export function AssessmentsManager({
               Cancel
             </AlertDialogCancel>
             <AlertDialogAction
-              onClick={handleDeleteCodingFolder}
+              onClick={handleDeleteCustomFolder}
               className="w-full sm:w-auto bg-destructive text-destructive-foreground hover:bg-destructive/90 text-xs sm:text-sm"
             >
               Delete Folder
@@ -1179,19 +1376,22 @@ export function AssessmentsManager({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* ─── CREATE / EDIT CODING FOLDER DIALOG ─────────────────────────────── */}
-      <CodingFolderDialog
-        open={createCodingFolderOpen}
-        onClose={() => {
-          setCreateCodingFolderOpen(false);
-          setEditingCodingFolder(null);
-        }}
-        initial={editingCodingFolder}
-        onSaved={() => {
-          loadLookups();
-          loadSummary();
-        }}
-      />
+      {/* ─── CREATE / EDIT CUSTOM FOLDER DIALOG ─────────────────────────────── */}
+      {selectedCategory !== "lab_assessment" && (
+        <CustomFolderDialog
+          open={createCustomFolderOpen}
+          category={selectedCategory}
+          onClose={() => {
+            setCreateCustomFolderOpen(false);
+            setEditingCustomFolder(null);
+          }}
+          initial={editingCustomFolder}
+          onSaved={() => {
+            loadLookups();
+            loadSummary();
+          }}
+        />
+      )}
 
       {/* ─── CONFIRM DELETE ASSESSMENT ────────────────────────────────────────── */}
       <AlertDialog
@@ -1387,9 +1587,11 @@ function AssessmentFormDialog({
   fixedLabId,
   availableLabs,
   availableCodingFolders = [],
+  availableExternalFolders = [],
   availableCollections,
   availableGroups,
   availableFaculty,
+  availableStudents = [],
   onSaved,
 }: {
   open: boolean;
@@ -1399,9 +1601,11 @@ function AssessmentFormDialog({
   fixedLabId?: string | null;
   availableLabs: any[];
   availableCodingFolders?: any[];
+  availableExternalFolders?: any[];
   availableCollections: any[];
   availableGroups: any[];
   availableFaculty: any[];
+  availableStudents?: any[];
   onSaved: () => void;
 }) {
   const [submitting, setSubmitting] = useState(false);
@@ -1410,6 +1614,12 @@ function AssessmentFormDialog({
     ? (initial.assessmentType as AssessmentCategory)
     : categoryType;
   const isLab = category === "lab_assessment";
+  const isExternal = category === "external_assessment";
+  const customFoldersForCategory = isExternal
+    ? availableExternalFolders
+    : availableCodingFolders;
+  const customMeta =
+    category !== "lab_assessment" ? CUSTOM_FOLDER_META[category] : null;
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -1436,6 +1646,12 @@ function AssessmentFormDialog({
   const [groupAssignments, setGroupAssignments] = useState<
     { groupId: string; facultyIds: string[] }[]
   >([]);
+  const [individualAssignments, setIndividualAssignments] = useState<
+    ExternalIndividualAssignment[]
+  >([]);
+  const [studentSearch, setStudentSearch] = useState("");
+  const [defaultIndividualFacultyId, setDefaultIndividualFacultyId] =
+    useState<string>("");
   const [codingParts, setCodingParts] = useState<CodingAssessmentPart[]>(() => [
     createDefaultCodingPart(1),
   ]);
@@ -1453,7 +1669,7 @@ function AssessmentFormDialog({
       : null;
 
   const selectedLabObj = availableLabs.find((l) => l.id === selectedLabId);
-  const selectedCodingFolderObj = availableCodingFolders?.find(
+  const selectedCustomFolderObj = customFoldersForCategory?.find(
     (f) => f.id === selectedLabId,
   );
 
@@ -1487,6 +1703,8 @@ function AssessmentFormDialog({
       setCollectionSearch("");
       setGroupSearch("");
       setFacultySearchByGroup({});
+      setStudentSearch("");
+      setDefaultIndividualFacultyId("");
       return;
     }
 
@@ -1655,6 +1873,11 @@ function AssessmentFormDialog({
           facultyIds,
         })),
       );
+      setIndividualAssignments(
+        isExternal
+          ? getIndividualAssignmentsFromConfig(initial.strategyConfig)
+          : [],
+      );
     } else {
       setTitle("");
       setDescription("");
@@ -1706,10 +1929,11 @@ function AssessmentFormDialog({
         }
       } else {
         const targetFolderId =
-          fixedLabId || availableCodingFolders[0]?.id || "";
+          fixedLabId || customFoldersForCategory[0]?.id || "";
         setSelectedLabId(targetFolderId);
         setSelectedExerciseIds([]);
         setGroupAssignments([]);
+        setIndividualAssignments([]);
         setCodingParts([createDefaultCodingPart(1)]);
       }
     }
@@ -1719,7 +1943,7 @@ function AssessmentFormDialog({
     categoryType,
     fixedLabId,
     availableLabs,
-    availableCodingFolders,
+    customFoldersForCategory,
   ]);
 
   function handleCodingFolderSelect(folderId: string) {
@@ -1826,9 +2050,14 @@ function AssessmentFormDialog({
       return;
     }
 
-    if (groupAssignments.length === 0) {
+    if (
+      groupAssignments.length === 0 &&
+      (!isExternal || individualAssignments.length === 0)
+    ) {
       toast.error(
-        "Please assign at least one section/group to this assessment",
+        isExternal
+          ? "Please assign at least one section/group or individual student to this assessment"
+          : "Please assign at least one section/group to this assessment",
       );
       return;
     }
@@ -1860,11 +2089,14 @@ function AssessmentFormDialog({
             gradingStrategy: initial.gradingStrategy,
             gradingConfig: initial.gradingConfig,
             groupAssignments,
+            ...(isExternal ? { individualAssignments } : {}),
           };
 
           const res = await upsertAssessment(payload);
           if (res.success) {
-            toast.success("Coding Assessment updated successfully");
+            toast.success(
+              `${customMeta?.singularAssessmentLabel || "Assessment"} updated successfully`,
+            );
             onSaved();
           } else {
             toast.error(res.error || "Failed to save assessment");
@@ -1901,14 +2133,16 @@ function AssessmentFormDialog({
           gradingStrategy: "multi_part",
           parts: validation.normalizedParts,
           groupAssignments,
+          ...(isExternal ? { individualAssignments } : {}),
         };
 
         const res = await upsertAssessment(payload);
         if (res.success) {
+          const label = customMeta?.singularAssessmentLabel || "Assessment";
           toast.success(
             initial
-              ? "Coding Assessment updated successfully"
-              : "Coding Assessment created successfully",
+              ? `${label} updated successfully`
+              : `${label} created successfully`,
           );
           onSaved();
         } else {
@@ -1986,10 +2220,10 @@ function AssessmentFormDialog({
               {initial
                 ? isLab
                   ? "Edit Lab Assessment"
-                  : "Edit Coding Assessment"
+                  : `Edit ${customMeta?.singularAssessmentLabel || "Assessment"}`
                 : isLab
                   ? "Create Lab Assessment"
-                  : "Create Coding Assessment"}
+                  : `Create ${customMeta?.singularAssessmentLabel || "Assessment"}`}
             </DialogTitle>
             <Badge
               variant="outline"
@@ -1999,6 +2233,11 @@ function AssessmentFormDialog({
                 <>
                   <FlaskConical className="h-3.5 w-3.5 text-muted-foreground" />
                   Lab Assessment
+                </>
+              ) : isExternal ? (
+                <>
+                  <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+                  External Assessment
                 </>
               ) : (
                 <>
@@ -2011,7 +2250,7 @@ function AssessmentFormDialog({
           <DialogDescription className="text-xs sm:text-sm">
             {isLab
               ? "Configure lab assessment parameters, exercises, total marks, and assign faculty."
-              : "Configure coding assessment parameters, problem collections, total marks, and assign faculty."}
+              : `Configure ${(customMeta?.singularAssessmentLabel || "coding assessment").toLowerCase()} parameters, problem collections, total marks, and assign faculty.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -2032,7 +2271,9 @@ function AssessmentFormDialog({
                   placeholder={
                     isLab
                       ? "e.g. Data Structures Lab Internal 1"
-                      : "e.g. Midterm Coding Assessment"
+                      : isExternal
+                        ? "e.g. External Practical Assessment 1"
+                        : "e.g. Midterm Coding Assessment"
                   }
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
@@ -2098,16 +2339,20 @@ function AssessmentFormDialog({
             {!isLab && (
               <div className="space-y-1.5 border-t pt-3">
                 <Label className="text-xs sm:text-sm">Folder *</Label>
-                {fixedLabId && selectedCodingFolderObj ? (
+                {fixedLabId && selectedCustomFolderObj ? (
                   <div className="flex items-center justify-between p-3 border rounded-lg bg-muted/40 text-xs sm:text-sm">
                     <div className="flex items-center gap-2">
-                      <Code2 className="h-4 w-4 text-cyan-500" />
+                      {isExternal ? (
+                        <Globe className="h-4 w-4 text-amber-500" />
+                      ) : (
+                        <Code2 className="h-4 w-4 text-cyan-500" />
+                      )}
                       <span className="font-medium text-foreground">
-                        {selectedCodingFolderObj.name}
+                        {selectedCustomFolderObj.name}
                       </span>
-                      {selectedCodingFolderObj.description && (
+                      {selectedCustomFolderObj.description && (
                         <span className="text-xs text-muted-foreground hidden sm:inline">
-                          — {selectedCodingFolderObj.description}
+                          — {selectedCustomFolderObj.description}
                         </span>
                       )}
                     </div>
@@ -2121,7 +2366,7 @@ function AssessmentFormDialog({
                       <SelectValue placeholder="Select a Folder..." />
                     </SelectTrigger>
                     <SelectContent>
-                      {availableCodingFolders.map((f) => (
+                      {customFoldersForCategory.map((f) => (
                         <SelectItem
                           key={f.id}
                           value={f.id}
@@ -2659,6 +2904,261 @@ function AssessmentFormDialog({
                 </div>
               );
             })()}
+
+            {/* Individual Students Assignment (External Assessments Only) */}
+            {isExternal &&
+              (() => {
+                const selectedStudentIds = new Set(
+                  individualAssignments.map((a) => a.studentId),
+                );
+                const normalizedStudentQuery = studentSearch
+                  .trim()
+                  .toLowerCase();
+                const matchingStudents = availableStudents
+                  .filter(
+                    (s) =>
+                      !selectedStudentIds.has(s.id) &&
+                      (!normalizedStudentQuery ||
+                        s.name?.toLowerCase().includes(normalizedStudentQuery) ||
+                        s.username
+                          ?.toLowerCase()
+                          .includes(normalizedStudentQuery) ||
+                        s.email
+                          ?.toLowerCase()
+                          .includes(normalizedStudentQuery) ||
+                        s.branch
+                          ?.toLowerCase()
+                          .includes(normalizedStudentQuery) ||
+                        s.section
+                          ?.toLowerCase()
+                          .includes(normalizedStudentQuery)),
+                  )
+                  .slice(0, 10);
+
+                return (
+                  <div className="space-y-3 pt-3 border-t">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                      <div>
+                        <Label className="text-xs sm:text-sm font-medium flex items-center gap-1.5">
+                          <UserPlus className="h-3.5 w-3.5 text-amber-500" />
+                          Individual Students (Optional)
+                        </Label>
+                        <p className="text-[11px] text-muted-foreground">
+                          Add single students instead of (or in addition to)
+                          entire groups and assign their faculty for attendance
+                          and reports.
+                        </p>
+                      </div>
+                      {individualAssignments.length > 0 && (
+                        <Badge
+                          variant="secondary"
+                          className="text-[11px] font-normal shrink-0 w-fit"
+                        >
+                          {individualAssignments.length} student
+                          {individualAssignments.length !== 1 ? "s" : ""} added
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="relative">
+                        <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+                        <Input
+                          placeholder="Search student by name, roll no, or email..."
+                          value={studentSearch}
+                          onChange={(e) => setStudentSearch(e.target.value)}
+                          className="h-8 pl-8 pr-7 text-xs bg-background"
+                        />
+                        {studentSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setStudentSearch("")}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground text-xs cursor-pointer"
+                            aria-label="Clear student search"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+
+                      <Select
+                        value={defaultIndividualFacultyId || "__none__"}
+                        onValueChange={(val) => {
+                          const nextFacultyId =
+                            val === "__none__" ? "" : val;
+                          setDefaultIndividualFacultyId(nextFacultyId);
+                          if (nextFacultyId && individualAssignments.length > 0) {
+                            setIndividualAssignments((prev) =>
+                              prev.map((item) => ({
+                                ...item,
+                                facultyId: item.facultyId || nextFacultyId,
+                              })),
+                            );
+                          }
+                        }}
+                      >
+                        <SelectTrigger className="h-8 text-xs">
+                          <SelectValue placeholder="Default faculty for added students..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none__" className="text-xs">
+                            No default faculty
+                          </SelectItem>
+                          {availableFaculty.map((f) => (
+                            <SelectItem
+                              key={f.id}
+                              value={f.id}
+                              className="text-xs"
+                            >
+                              {f.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {/* Selected Individual Students */}
+                    {individualAssignments.length > 0 && (
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                        {individualAssignments.map((entry) => {
+                          const student = availableStudents.find(
+                            (s) => s.id === entry.studentId,
+                          );
+                          return (
+                            <div
+                              key={entry.studentId}
+                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-medium text-foreground truncate">
+                                  {student?.name || entry.studentId}
+                                  {student?.username ? (
+                                    <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">
+                                      ({student.username.toUpperCase()})
+                                    </span>
+                                  ) : null}
+                                </p>
+                                {student?.email && (
+                                  <p className="text-[11px] text-muted-foreground truncate">
+                                    {student.email}
+                                    {student.branch
+                                      ? ` • ${student.branch}${student.section ? `-${student.section}` : ""}`
+                                      : ""}
+                                  </p>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <Select
+                                  value={entry.facultyId || "__none__"}
+                                  onValueChange={(val) => {
+                                    const facultyId =
+                                      val === "__none__" ? null : val;
+                                    setIndividualAssignments((prev) =>
+                                      prev.map((a) =>
+                                        a.studentId === entry.studentId
+                                          ? { ...a, facultyId }
+                                          : a,
+                                      ),
+                                    );
+                                  }}
+                                >
+                                  <SelectTrigger className="h-7 w-44 text-[11px] bg-background">
+                                    <SelectValue placeholder="Assign Faculty..." />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem
+                                      value="__none__"
+                                      className="text-xs"
+                                    >
+                                      No Faculty Assigned
+                                    </SelectItem>
+                                    {availableFaculty.map((f) => (
+                                      <SelectItem
+                                        key={f.id}
+                                        value={f.id}
+                                        className="text-xs"
+                                      >
+                                        {f.name}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                  onClick={() =>
+                                    setIndividualAssignments((prev) =>
+                                      prev.filter(
+                                        (a) => a.studentId !== entry.studentId,
+                                      ),
+                                    )
+                                  }
+                                  title="Remove student"
+                                >
+                                  ×
+                                </Button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Searchable Picker for Adding Single Students */}
+                    {(studentSearch.trim().length > 0 ||
+                      individualAssignments.length === 0) && (
+                      <div className="rounded-md border bg-muted/20 p-1.5 max-h-40 overflow-y-auto space-y-1">
+                        {matchingStudents.length === 0 ? (
+                          <p className="text-xs text-muted-foreground text-center py-2">
+                            {studentSearch
+                              ? "No matching students found."
+                              : "Type a name or roll number above to find students."}
+                          </p>
+                        ) : (
+                          matchingStudents.map((student) => (
+                            <button
+                              key={student.id}
+                              type="button"
+                              onClick={() => {
+                                setIndividualAssignments((prev) => [
+                                  ...prev,
+                                  {
+                                    studentId: student.id,
+                                    facultyId:
+                                      defaultIndividualFacultyId || null,
+                                  },
+                                ]);
+                              }}
+                              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded hover:bg-muted text-left text-xs transition-colors cursor-pointer"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <span className="font-medium text-foreground">
+                                  {student.name}
+                                </span>
+                                {student.username && (
+                                  <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">
+                                    {student.username.toUpperCase()}
+                                  </span>
+                                )}
+                                <span className="ml-2 text-[11px] text-muted-foreground">
+                                  {student.branch || ""}
+                                  {student.section ? `-${student.section}` : ""}
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-medium text-primary shrink-0">
+                                + Add
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
           </div>
 
           {/* Fixed Bottom Footer (pinned at bottom, clean bar, never overlapped) */}
@@ -2684,7 +3184,7 @@ function AssessmentFormDialog({
                 ? "Save Changes"
                 : isLab
                   ? "Create Lab Assessment"
-                  : "Create Coding Assessment"}
+                  : `Create ${customMeta?.singularAssessmentLabel || "Assessment"}`}
             </Button>
           </DialogFooter>
         </form>
@@ -2693,15 +3193,17 @@ function AssessmentFormDialog({
   );
 }
 
-// ─── CODING FOLDER DIALOG (CREATE / EDIT) ────────────────────────────────────
+// ─── CUSTOM FOLDER DIALOG (CODING / EXTERNAL CREATE / EDIT) ───────────────────
 
-function CodingFolderDialog({
+function CustomFolderDialog({
   open,
+  category,
   onClose,
   initial,
   onSaved,
 }: {
   open: boolean;
+  category: "coding_assessment" | "external_assessment";
   onClose: () => void;
   initial: any | null;
   onSaved: () => void;
@@ -2709,6 +3211,7 @@ function CodingFolderDialog({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const meta = CUSTOM_FOLDER_META[category];
 
   useEffect(() => {
     if (initial) {
@@ -2730,11 +3233,18 @@ function CodingFolderDialog({
     try {
       setSubmitting(true);
       if (initial) {
-        const res = await updateCodingFolder({
-          id: initial.id,
-          name: name.trim(),
-          description: description.trim() || undefined,
-        });
+        const res =
+          category === "external_assessment"
+            ? await updateExternalFolder({
+                id: initial.id,
+                name: name.trim(),
+                description: description.trim() || undefined,
+              })
+            : await updateCodingFolder({
+                id: initial.id,
+                name: name.trim(),
+                description: description.trim() || undefined,
+              });
         if (res.success) {
           toast.success("Folder updated successfully");
           onSaved();
@@ -2743,10 +3253,16 @@ function CodingFolderDialog({
           toast.error(res.error || "Failed to update folder");
         }
       } else {
-        const res = await createCodingFolder({
-          name: name.trim(),
-          description: description.trim() || undefined,
-        });
+        const res =
+          category === "external_assessment"
+            ? await createExternalFolder({
+                name: name.trim(),
+                description: description.trim() || undefined,
+              })
+            : await createCodingFolder({
+                name: name.trim(),
+                description: description.trim() || undefined,
+              });
         if (res.success) {
           toast.success("Folder created successfully");
           onSaved();
@@ -2767,10 +3283,12 @@ function CodingFolderDialog({
       <DialogContent className="w-[95vw] sm:max-w-md flex flex-col p-0 gap-0 overflow-hidden shadow-2xl">
         <DialogHeader className="p-4 sm:p-6 pb-3 border-b shrink-0 bg-background">
           <DialogTitle className="text-base sm:text-lg">
-            {initial ? "Edit Coding Folder" : "Create Coding Folder"}
+            {initial
+              ? `Edit ${meta.folderTypeLabel}`
+              : `Create ${meta.folderTypeLabel}`}
           </DialogTitle>
           <DialogDescription className="text-xs sm:text-sm">
-            Configure the folder name and description (e.g. Level 1, Level 2).
+            Configure the folder name and description.
           </DialogDescription>
         </DialogHeader>
 
@@ -2785,7 +3303,7 @@ function CodingFolderDialog({
               </Label>
               <Input
                 id="folder-name"
-                placeholder="e.g. Level 1 or Basic Algorithms"
+                placeholder={meta.placeholderName}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="text-xs sm:text-sm"
@@ -2799,7 +3317,7 @@ function CodingFolderDialog({
               </Label>
               <Textarea
                 id="folder-desc"
-                placeholder="Optional description of this level or track..."
+                placeholder={meta.placeholderDesc}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 rows={3}

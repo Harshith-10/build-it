@@ -105,7 +105,9 @@ export const exams = pgTable("exams", {
     onDelete: "set null",
   }),
   assessmentType: text("assessment_type")
-    .$type<"exam" | "lab_assessment" | "coding_assessment">()
+    .$type<
+      "exam" | "lab_assessment" | "coding_assessment" | "external_assessment"
+    >()
     .default("exam")
     .notNull(),
   ownerId: text("owner_id"),

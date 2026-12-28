@@ -17,6 +17,11 @@ interface ExamCardActionProps {
   isInProgress?: boolean;
   serverNowMs: number;
   resultsHref?: string;
+  attendanceBlockedReason?:
+    | "not_posted"
+    | "marked_absent"
+    | "not_marked_present"
+    | null;
 }
 
 export function ExamCardAction({
@@ -27,6 +32,7 @@ export function ExamCardAction({
   isInProgress = false,
   serverNowMs,
   resultsHref,
+  attendanceBlockedReason = null,
 }: ExamCardActionProps) {
   const [status, setStatus] = useState(initialStatus);
   const [timeLeft, setTimeLeft] = useState<string | null>(null);
@@ -85,6 +91,20 @@ export function ExamCardAction({
   }
 
   if (isInProgress) {
+    if (attendanceBlockedReason) {
+      return (
+        <Button
+          variant="outline"
+          className="w-full cursor-not-allowed text-muted-foreground"
+          disabled
+        >
+          {attendanceBlockedReason === "not_posted"
+            ? "Waiting for Faculty Attendance"
+            : "Attendance Lockout (Absent)"}
+        </Button>
+      );
+    }
+
     if (jetStatus === "offline") {
       return (
         <Button
@@ -113,6 +133,20 @@ export function ExamCardAction({
   }
 
   if (status === "active") {
+    if (attendanceBlockedReason) {
+      return (
+        <Button
+          variant="outline"
+          className="w-full cursor-not-allowed text-muted-foreground"
+          disabled
+        >
+          {attendanceBlockedReason === "not_posted"
+            ? "Waiting for Faculty Attendance"
+            : "Attendance Lockout (Absent)"}
+        </Button>
+      );
+    }
+
     if (jetStatus === "offline") {
       return (
         <Button

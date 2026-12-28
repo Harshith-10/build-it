@@ -61,7 +61,7 @@ export async function getAdminDashboardStats(): Promise<AdminDashboardStats> {
     db
       .select({ count: sql<number>`count(*)::int` })
       .from(labs)
-      .where(sql`coalesce(${labs.branch}, '') != 'CODING'`),
+      .where(sql`coalesce(${labs.branch}, '') NOT IN ('CODING', 'EXTERNAL')`),
     db
       .select({ count: sql<number>`count(*)::int` })
       .from(questions)

@@ -1,21 +1,28 @@
 "use server";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
 import {
   examAssignments,
+  examAttendance,
   examGroups,
   exams,
   userGroupMembers,
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import {
+  ASSESSMENT_CATEGORIES,
+  type AssessmentCategory,
+} from "@/lib/assessments";
+import {
   computeExamTotalMarksFromParts,
+  getAttendancePostedScopesFromConfig,
   getMultiPartStrategyParts,
 } from "@/lib/coding-parts";
 import { getExamQuestionCount } from "@/lib/exam";
+import { isStudentIndividuallyAssigned } from "@/lib/external-attendance";
 
 export async function getStudentAssessments() {
   const session = await auth.api.getSession({
@@ -37,15 +44,8 @@ export async function getStudentAssessments() {
   });
   const userGroupIds = memberships.map((membership) => membership.groupId);
 
-  if (userGroupIds.length === 0) {
-    return [];
-  }
-
   const allAssessments = await db.query.exams.findMany({
-    where: inArray(exams.assessmentType, [
-      "lab_assessment",
-      "coding_assessment",
-    ]),
+    where: inArray(exams.assessmentType, ASSESSMENT_CATEGORIES),
     orderBy: (exams, { asc }) => [asc(exams.startTime)],
     with: {
       lab: {
@@ -66,7 +66,10 @@ export async function getStudentAssessments() {
         },
       },
       groups: {
-        where: inArray(examGroups.groupId, userGroupIds),
+        where:
+          userGroupIds.length > 0
+            ? inArray(examGroups.groupId, userGroupIds)
+            : sql`false`,
         with: {
           group: {
             columns: {
@@ -79,25 +82,50 @@ export async function getStudentAssessments() {
     },
   });
 
-  const userAssignments = await db.query.examAssignments.findMany({
-    where: eq(examAssignments.userId, userId),
-    columns: {
-      examId: true,
-      status: true,
-      score: true,
-      startedAt: true,
-      completedAt: true,
-    },
-  });
+  const externalIds = allAssessments
+    .filter((a) => a.assessmentType === "external_assessment")
+    .map((a) => a.id);
+
+  const [userAssignments, userAttendanceRows] = await Promise.all([
+    db.query.examAssignments.findMany({
+      where: eq(examAssignments.userId, userId),
+      columns: {
+        examId: true,
+        status: true,
+        score: true,
+        startedAt: true,
+        completedAt: true,
+      },
+    }),
+    externalIds.length > 0
+      ? db.query.examAttendance.findMany({
+          where: and(
+            eq(examAttendance.userId, userId),
+            inArray(examAttendance.examId, externalIds),
+          ),
+          columns: {
+            examId: true,
+            present: true,
+          },
+        })
+      : Promise.resolve([]),
+  ]);
 
   const assignmentMap = new Map(
     userAssignments.map((assignment) => [assignment.examId, assignment]),
+  );
+  const attendanceMap = new Map(
+    userAttendanceRows.map((row) => [row.examId, row.present]),
   );
 
   const now = new Date();
 
   return allAssessments
-    .filter((assessment) => assessment.groups.length > 0)
+    .filter(
+      (assessment) =>
+        assessment.groups.length > 0 ||
+        isStudentIndividuallyAssigned(assessment, userId),
+    )
     .map((assessment) => {
       // Find active slot or first assigned slot for the student's group
       let effectiveStart = assessment.startTime;
@@ -119,6 +147,8 @@ export async function getStudentAssessments() {
           if (targetSlot.pin) hasPin = true;
           slotGroupName = targetSlot.group.name;
         }
+      } else if (isStudentIndividuallyAssigned(assessment, userId)) {
+        slotGroupName = "Individual";
       }
 
       let status: "upcoming" | "active" | "ended" = "upcoming";
@@ -127,6 +157,35 @@ export async function getStudentAssessments() {
       else status = "ended";
 
       const assignment = assignmentMap.get(assessment.id);
+
+      let attendanceBlockedReason:
+        | "not_posted"
+        | "marked_absent"
+        | "not_marked_present"
+        | null = null;
+      if (assessment.assessmentType === "external_assessment") {
+        const studentScopes = assessment.groups.map((g) => g.groupId);
+        if (isStudentIndividuallyAssigned(assessment, userId)) {
+          studentScopes.push("individual");
+        }
+        const postedScopes = getAttendancePostedScopesFromConfig(
+          assessment.strategyConfig,
+        );
+        const isPostedForStudent =
+          postedScopes.some((s) => studentScopes.includes(s)) ||
+          (assessment.attendancePosted && postedScopes.length === 0);
+
+        if (!isPostedForStudent) {
+          attendanceBlockedReason = "not_posted";
+        } else {
+          const present = attendanceMap.get(assessment.id);
+          if (present === undefined) {
+            attendanceBlockedReason = "not_marked_present";
+          } else if (!present) {
+            attendanceBlockedReason = "marked_absent";
+          }
+        }
+      }
 
       const multiParts = getMultiPartStrategyParts(
         assessment.strategyType,
@@ -148,9 +207,7 @@ export async function getStudentAssessments() {
         id: assessment.id,
         title: assessment.title,
         description: assessment.description,
-        assessmentType: assessment.assessmentType as
-          | "lab_assessment"
-          | "coding_assessment",
+        assessmentType: assessment.assessmentType as AssessmentCategory,
         lab: assessment.lab,
         durationMinutes: assessment.durationMinutes,
         totalMarks,
@@ -163,6 +220,7 @@ export async function getStudentAssessments() {
         slotGroupName,
         attemptStatus: assignment?.status || "not_started",
         score: assignment?.score ?? null,
+        attendanceBlockedReason,
       };
     });
 }

@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { getAssessmentFolder } from "@/actions/admin/assessments";
 import { AssessmentsManager } from "@/components/admin/assessments/assessments-manager";
 import { PageHeader } from "@/components/admin/page-header";
+import { getCategoryFromFolderBranch } from "@/lib/assessments";
 
 export default async function AdminAssessmentFolderPage({
   params,
@@ -15,12 +16,13 @@ export default async function AdminAssessmentFolderPage({
     notFound();
   }
 
-  const initialCategory =
-    folder.branch === "CODING" ? "coding_assessment" : "lab_assessment";
+  const initialCategory = getCategoryFromFolderBranch(folder.branch);
 
   const descriptionParts = [
     folder.code,
-    folder.semester && folder.branch !== "CODING"
+    folder.semester &&
+    folder.branch !== "CODING" &&
+    folder.branch !== "EXTERNAL"
       ? `Semester ${folder.semester}`
       : null,
     folder.description,

@@ -29,6 +29,10 @@ import {
   getLatestEffectiveEndTime,
 } from "@/lib/exam";
 import {
+  checkExternalAssessmentAttendanceAccess,
+  isStudentIndividuallyAssigned,
+} from "@/lib/external-attendance";
+import {
   generateShieldItChallenge,
   verifyShieldItSignature,
   type ShieldItSignaturePayload,
@@ -80,8 +84,13 @@ export async function initializeExamSession(
   const examRecord = await db.query.exams.findFirst({
     where: eq(exams.id, examId),
     columns: {
+      id: true,
+      assessmentType: true,
+      attendancePosted: true,
+      strategyConfig: true,
       requireShieldIt: true,
       durationMinutes: true,
+      startTime: true,
       endTime: true,
     },
   });
@@ -179,6 +188,22 @@ export async function initializeExamSession(
         }
       }
 
+      if (examRecord?.assessmentType === "external_assessment") {
+        const attendanceAccess = await checkExternalAssessmentAttendanceAccess(
+          examRecord,
+          userId,
+        );
+        if (!attendanceAccess.allowed) {
+          return {
+            success: false,
+            error:
+              attendanceAccess.reason === "not_posted"
+                ? "Attendance has not been posted by your faculty yet."
+                : "Attendance Lockout: You are not marked present for this external assessment.",
+          };
+        }
+      }
+
       return {
         success: true,
         assignmentId: existingAssignment.id,
@@ -186,56 +211,83 @@ export async function initializeExamSession(
       };
     }
 
-    // 2. Access Control: Check Exam Group Slots
+    // 2. Access Control: Check Exam Group Slots or Individual Assignment (External)
     const userMemberships = await db.query.userGroupMembers.findMany({
       where: eq(userGroupMembers.userId, userId),
     });
     const userGroupIds = userMemberships.map((m) => m.groupId);
 
-    if (userGroupIds.length === 0) {
+    const relevantSlots =
+      userGroupIds.length > 0
+        ? await db.query.examGroups.findMany({
+            where: and(
+              eq(examGroups.examId, examId),
+              inArray(examGroups.groupId, userGroupIds),
+            ),
+            with: {
+              exam: true,
+            },
+          })
+        : [];
+
+    const now = new Date();
+    let examData: (typeof relevantSlots)[number]["exam"] | null = null;
+    let activePin: string | null = null;
+
+    if (relevantSlots.length > 0) {
+      let activeSlot: (typeof relevantSlots)[number] | null = null;
+      for (const slot of relevantSlots) {
+        const startTime = slot.startTime ?? slot.exam.startTime;
+        const endTime = slot.endTime ?? slot.exam.endTime;
+        if (now >= startTime && now <= endTime) {
+          activeSlot = slot;
+          break;
+        }
+      }
+      if (!activeSlot) {
+        throw new Error(
+          "Access Denied: The exam is not currently active for your group slot.",
+        );
+      }
+      examData = activeSlot.exam;
+      activePin = activeSlot.pin;
+    } else if (examRecord && isStudentIndividuallyAssigned(examRecord, userId)) {
+      const fullExam = await db.query.exams.findFirst({
+        where: eq(exams.id, examId),
+      });
+      if (!fullExam) {
+        throw new Error("Exam not found.");
+      }
+      if (now < fullExam.startTime || now > fullExam.endTime) {
+        throw new Error(
+          "Access Denied: This external assessment is not currently active.",
+        );
+      }
+      examData = fullExam;
+    } else if (userGroupIds.length === 0) {
       throw new Error("Access Denied: You are not a member of any group.");
-    }
-
-    const relevantSlots = await db.query.examGroups.findMany({
-      where: and(
-        eq(examGroups.examId, examId),
-        inArray(examGroups.groupId, userGroupIds),
-      ),
-      with: {
-        exam: true,
-      },
-    });
-
-    if (relevantSlots.length === 0) {
+    } else {
       throw new Error(
         "Access Denied: This exam is not assigned to your group.",
       );
     }
 
-    const now = new Date();
-    let hasValidSlot = false;
-    let activeSlot = null;
-
-    for (const slot of relevantSlots) {
-      // If specific slot times are null, fallback to exam global times
-      const startTime = slot.startTime ?? slot.exam.startTime;
-      const endTime = slot.endTime ?? slot.exam.endTime;
-
-      if (now >= startTime && now <= endTime) {
-        hasValidSlot = true;
-        activeSlot = slot;
-        break;
-      }
-    }
-
-    if (!hasValidSlot || !activeSlot) {
-      throw new Error(
-        "Access Denied: The exam is not currently active for your group slot.",
-      );
-    }
-
     // 3. Attendance Lockout Check
-    if (activeSlot.exam.attendancePosted) {
+    if (examData.assessmentType === "external_assessment") {
+      const attendanceAccess = await checkExternalAssessmentAttendanceAccess(
+        examData,
+        userId,
+      );
+      if (!attendanceAccess.allowed) {
+        return {
+          success: false,
+          error:
+            attendanceAccess.reason === "not_posted"
+              ? "Attendance Pending: Your faculty has not posted attendance for this external assessment yet."
+              : "Attendance Lockout: You are not marked present for this external assessment.",
+        };
+      }
+    } else if (examData.attendancePosted) {
       const attendance = await db.query.examAttendance.findFirst({
         where: and(
           eq(examAttendance.examId, examId),
@@ -252,14 +304,14 @@ export async function initializeExamSession(
     }
 
     // PIN Validation
-    if (activeSlot.pin) {
+    if (activePin) {
       if (!pin) {
         return {
           success: false,
           error: "Exam PIN is required.",
         };
       }
-      if (activeSlot.pin !== pin.trim()) {
+      if (activePin !== pin.trim()) {
         return {
           success: false,
           error: "Invalid Exam PIN. Please check with your proctor.",
@@ -268,7 +320,6 @@ export async function initializeExamSession(
     }
 
     // 3. Question Selection
-    const examData = activeSlot.exam;
     const { strategyType } = examData;
     const { strategyConfig } = examData;
 
