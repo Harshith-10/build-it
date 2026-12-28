@@ -1,3 +1,8 @@
+import {
+  getAvailableLabs,
+  getCodingFolders,
+  getExternalFolders,
+} from "@/actions/admin/assessments";
 import { AssessmentsManager } from "@/components/admin/assessments/assessments-manager";
 import { PageHeader } from "@/components/admin/page-header";
 import { parseAssessmentCategoryParam } from "@/lib/assessments";
@@ -7,7 +12,13 @@ export default async function AdminAssessmentsPage({
 }: {
   searchParams: Promise<{ category?: string }>;
 }) {
-  const { category } = await searchParams;
+  const [{ category }, labs, codingFolders, externalFolders] =
+    await Promise.all([
+      searchParams,
+      getAvailableLabs(),
+      getCodingFolders(),
+      getExternalFolders(),
+    ]);
   const initialCategory = parseAssessmentCategoryParam(category);
 
   return (
@@ -16,7 +27,13 @@ export default async function AdminAssessmentsPage({
         title="Assessments"
         description="Schedule and manage assessments"
       />
-      <AssessmentsManager isAdmin={true} initialCategory={initialCategory} />
+      <AssessmentsManager
+        isAdmin={true}
+        initialCategory={initialCategory}
+        initialLabs={labs}
+        initialCodingFolders={codingFolders}
+        initialExternalFolders={externalFolders}
+      />
     </div>
   );
 }

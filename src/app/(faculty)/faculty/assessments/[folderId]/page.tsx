@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { getAssessmentFolder } from "@/actions/admin/assessments";
+import { getFacultyAssessments } from "@/actions/faculty/assessments";
 import { PageHeader } from "@/components/admin/page-header";
 import { FacultyAssessmentsManager } from "@/components/faculty/assessments/faculty-assessments-manager";
 import {
@@ -50,6 +51,8 @@ export default async function FacultyAssessmentFolderPage({
     }
   }
 
+  const assessments = await getFacultyAssessments();
+
   return (
     <div className="flex flex-1 flex-col gap-6 min-h-0 overflow-hidden h-full">
       <PageHeader title={pageTitle} description={pageDescription} />
@@ -57,6 +60,7 @@ export default async function FacultyAssessmentFolderPage({
         canManageAttendance={isFaculty}
         folderId={folderId}
         initialCategory={initialCategory}
+        initialAssessments={assessments}
       />
     </div>
   );
