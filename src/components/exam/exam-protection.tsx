@@ -35,15 +35,17 @@ export function ExamProtection({ assignmentId }: ExamProtectionProps) {
             <AlertTriangle className="h-6 w-6" />
             <AlertDialogTitle>Action Required</AlertDialogTitle>
           </div>
-          <AlertDialogDescription className="space-y-3 pt-2">
-            <div className="font-semibold text-foreground">
-              Security Violation Detected
-            </div>
-            <div>{violationMessage}</div>
-            <div className="text-xs text-muted-foreground bg-muted p-3 rounded-md border">
-              <Lock className="h-3 w-3 inline mr-1 mb-0.5" />
-              This incident has been recorded. Repeated violations may lead to
-              automatic termination of your exam session.
+          <AlertDialogDescription asChild className="space-y-3 pt-2">
+            <div>
+              <div className="font-semibold text-foreground">
+                Security Violation Detected
+              </div>
+              <div>{violationMessage}</div>
+              <div className="text-xs text-muted-foreground bg-muted p-3 rounded-md border">
+                <Lock className="h-3 w-3 inline mr-1 mb-0.5" />
+                This incident has been recorded. Repeated violations may lead to
+                automatic termination of your exam session.
+              </div>
             </div>
           </AlertDialogDescription>
         </AlertDialogHeader>

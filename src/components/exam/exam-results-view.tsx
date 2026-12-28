@@ -13,6 +13,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { db } from "@/db";
 import { type GradingConfigMap, questions } from "@/db/schema";
+import { isNonExamAssessmentType } from "@/lib/assessments";
 import {
   type AssignedExamPart,
   calculateMultiPartScoreBreakdown,
@@ -55,9 +56,7 @@ export async function ExamResultsView({
   returnLabel,
   fullHeight = true,
 }: ExamResultsViewProps) {
-  const isAssessment =
-    exam.assessmentType === "lab_assessment" ||
-    exam.assessmentType === "coding_assessment";
+  const isAssessment = isNonExamAssessmentType(exam.assessmentType);
 
   const score = assignment.score || 0;
   const questionsAttempted = new Set(

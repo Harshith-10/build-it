@@ -6,7 +6,9 @@ import { headers } from "next/headers";
 import { db } from "@/db";
 import { examAssignments, examAttendance } from "@/db/schema";
 import { auth } from "@/lib/auth";
+import { isNonExamAssessmentType } from "@/lib/assessments";
 import { buildExamTimingSnapshot, type ExamTimingSnapshot } from "@/lib/exam";
+import { checkExternalAssessmentAttendanceAccess } from "@/lib/external-attendance";
 
 type FinishExamSource = "manual" | "auto";
 
@@ -77,9 +79,9 @@ export async function finishExam(input: string | FinishExamInput) {
         }
       : undefined;
 
-    const isAssessment =
-      assignment.exam.assessmentType === "lab_assessment" ||
-      assignment.exam.assessmentType === "coding_assessment";
+    const isAssessment = isNonExamAssessmentType(
+      assignment.exam.assessmentType,
+    );
     const resultsPath = isAssessment
       ? `/assessments/${assignment.exam.labId || "general"}/${assignment.examId}/results`
       : `/exams/${assignment.examId}/results`;
@@ -183,12 +185,32 @@ export async function checkExamAttendanceStatus(
       columns: { examId: true },
       with: {
         exam: {
-          columns: { attendancePosted: true },
+          columns: {
+            id: true,
+            assessmentType: true,
+            attendancePosted: true,
+            strategyConfig: true,
+          },
         },
       },
     });
 
-    if (!assignment?.exam.attendancePosted) {
+    if (!assignment) {
+      return { locked: false };
+    }
+
+    if (assignment.exam.assessmentType === "external_assessment") {
+      const access = await checkExternalAssessmentAttendanceAccess(
+        assignment.exam,
+        session.user.id,
+      );
+      if (!access.allowed) {
+        return { locked: true, examId: assignment.examId };
+      }
+      return { locked: false };
+    }
+
+    if (!assignment.exam.attendancePosted) {
       return { locked: false };
     }
 

@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { examAssignments, examAttendance } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import { buildExamTimingSnapshot } from "@/lib/exam";
+import { checkExternalAssessmentAttendanceAccess } from "@/lib/external-attendance";
 import {
   checkHealth,
   executeCode,
@@ -72,8 +73,10 @@ async function validateCodingWindow(
       exam: {
         columns: {
           id: true,
+          assessmentType: true,
           durationMinutes: true,
           attendancePosted: true,
+          strategyConfig: true,
         },
       },
     },
@@ -87,7 +90,17 @@ async function validateCodingWindow(
     return "Exam is already completed";
   }
 
-  if (assignment.exam.attendancePosted) {
+  if (assignment.exam.assessmentType === "external_assessment") {
+    const access = await checkExternalAssessmentAttendanceAccess(
+      assignment.exam,
+      userId,
+    );
+    if (!access.allowed) {
+      return access.reason === "not_posted"
+        ? "Attendance has not been posted by your faculty yet."
+        : "Attendance Lockout: You are not marked present for this assessment.";
+    }
+  } else if (assignment.exam.attendancePosted) {
     const attendance = await db.query.examAttendance.findFirst({
       where: and(
         eq(examAttendance.examId, assignment.exam.id),

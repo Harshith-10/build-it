@@ -5,6 +5,7 @@ import { ExamResultsView } from "@/components/exam/exam-results-view";
 import { db } from "@/db";
 import { examAssignments } from "@/db/schema";
 import { auth } from "@/lib/auth";
+import { isNonExamAssessmentType } from "@/lib/assessments";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,9 +54,7 @@ export default async function StudentAssessmentResultsPage({
     notFound();
   }
 
-  const isAssessment =
-    assignment.exam.assessmentType === "lab_assessment" ||
-    assignment.exam.assessmentType === "coding_assessment";
+  const isAssessment = isNonExamAssessmentType(assignment.exam.assessmentType);
   const resolvedFolderId = assignment.exam.labId || "general";
 
   if (!isAssessment || resolvedFolderId !== folderId) {

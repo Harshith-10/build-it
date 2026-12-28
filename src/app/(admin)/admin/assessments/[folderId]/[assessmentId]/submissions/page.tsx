@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { getAssessment } from "@/actions/admin/assessments";
 import { PageHeader } from "@/components/admin/page-header";
 import { AssessmentSubmissionsView } from "@/components/assessments/assessment-submissions-view";
+import { getIndividualAssignmentsFromConfig } from "@/lib/coding-parts";
 
 export default async function AdminAssessmentSubmissionsPage({
   params,
@@ -26,6 +27,18 @@ export default async function AdminAssessmentSubmissionsPage({
       groupName: g.group.name,
     }))
     .sort((a, b) => a.groupName.localeCompare(b.groupName));
+
+  if (assessment.assessmentType === "external_assessment") {
+    const individualCount = getIndividualAssignmentsFromConfig(
+      assessment.strategyConfig,
+    ).length;
+    if (individualCount > 0) {
+      assignedGroups.push({
+        groupId: "individual",
+        groupName: `Individual Students (${individualCount})`,
+      });
+    }
+  }
 
   return (
     <div className="flex flex-1 flex-col gap-6 min-h-0 overflow-hidden h-full">

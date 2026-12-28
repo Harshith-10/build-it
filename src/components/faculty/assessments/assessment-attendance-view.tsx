@@ -264,7 +264,10 @@ export function AssessmentAttendanceView({
         return;
       }
 
-      const postRes = await postAssessmentAttendance(assessmentId);
+      const postRes = await postAssessmentAttendance(
+        assessmentId,
+        selectedGroupId === "all" ? undefined : selectedGroupId,
+      );
       if (postRes.success) {
         setPosted(true);
         setHasSavedSectionAttendance(true);

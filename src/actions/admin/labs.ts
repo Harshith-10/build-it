@@ -42,7 +42,7 @@ export async function getLabs() {
     return db.query.labs.findMany({
       where: and(
         inArray(labs.id, assignedLabIds),
-        sql`coalesce(${labs.branch}, '') != 'CODING'`,
+        sql`coalesce(${labs.branch}, '') NOT IN ('CODING', 'EXTERNAL')`,
       ),
       orderBy: (l, { asc }) => [asc(l.name)],
       with: { exercises: true },
@@ -50,7 +50,7 @@ export async function getLabs() {
   }
 
   return db.query.labs.findMany({
-    where: sql`coalesce(${labs.branch}, '') != 'CODING'`,
+    where: sql`coalesce(${labs.branch}, '') NOT IN ('CODING', 'EXTERNAL')`,
     orderBy: (l, { asc }) => [asc(l.name)],
     with: { exercises: true },
   });

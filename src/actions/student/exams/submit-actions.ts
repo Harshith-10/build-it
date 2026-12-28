@@ -9,6 +9,7 @@ import { examAssignments, submissions } from "@/db/schema/assignments";
 import { questions, testCases } from "@/db/schema/questions";
 import { auth } from "@/lib/auth";
 import { buildExamTimingSnapshot } from "@/lib/exam";
+import { checkExternalAssessmentAttendanceAccess } from "@/lib/external-attendance";
 import {
   calculateMultiPartScore,
   computeQuestionScoreRatios,
@@ -80,7 +81,21 @@ export async function submitQuestion(
       return { success: false, error: "Exam is already completed" };
     }
 
-    if (assignment.exam.attendancePosted) {
+    if (assignment.exam.assessmentType === "external_assessment") {
+      const access = await checkExternalAssessmentAttendanceAccess(
+        assignment.exam,
+        session.user.id,
+      );
+      if (!access.allowed) {
+        return {
+          success: false,
+          error:
+            access.reason === "not_posted"
+              ? "Attendance has not been posted by your faculty yet."
+              : "Attendance Lockout: You are not marked present for this assessment.",
+        };
+      }
+    } else if (assignment.exam.attendancePosted) {
       const attendance = await db.query.examAttendance.findFirst({
         where: and(
           eq(examAttendance.examId, assignment.examId),
