@@ -8,43 +8,79 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
+import { Suspense } from "react";
 import { getDashboardAnalytics } from "@/actions/admin/analytics";
-import { getCollections } from "@/actions/admin/collections";
-import { getExams } from "@/actions/admin/exams";
-import { getGroups } from "@/actions/admin/groups";
-import { getLabs } from "@/actions/admin/labs";
-import { getProblems } from "@/actions/admin/problems";
-import { getUsers } from "@/actions/admin/users";
-import { getOpenTicketCount } from "@/actions/tickets";
+import { getAdminDashboardStats } from "@/actions/admin/dashboard";
 import { DashboardAnalytics } from "@/components/admin/dashboard/dashboard-analytics";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+
+async function DashboardAnalyticsSection() {
+  const analyticsData = await getDashboardAnalytics();
+  return <DashboardAnalytics initialData={analyticsData} />;
+}
+
+function DashboardAnalyticsSkeleton() {
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-2">
+          <Skeleton className="h-6 w-64" />
+          <Skeleton className="h-4 w-80" />
+        </div>
+        <div className="flex items-center gap-2.5">
+          <Skeleton className="h-9 w-52" />
+          <Skeleton className="h-9 w-24" />
+        </div>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        {[1, 2, 3].map((item) => (
+          <Card key={item}>
+            <CardHeader className="pb-2">
+              <Skeleton className="h-4 w-28" />
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <Skeleton className="h-9 w-24" />
+              <Skeleton className="h-3 w-36" />
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader className="pb-4">
+            <Skeleton className="h-5 w-44" />
+            <Skeleton className="h-4 w-56" />
+          </CardHeader>
+          <CardContent>
+            <Skeleton className="h-[280px] w-full" />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-3">
+            <Skeleton className="h-5 w-40" />
+            <Skeleton className="h-4 w-48" />
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Skeleton className="h-[210px] w-full" />
+            <Skeleton className="h-4 w-full" />
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
 
 export default async function AdminDashboard() {
-  const [
-    usersData,
-    examsData,
-    labsData,
-    problemsData,
-    groupsData,
-    collectionsData,
-    openRequestCount,
-    analyticsData,
-  ] = await Promise.all([
-    getUsers({ limit: 1 }),
-    getExams({ limit: 1 }),
-    getLabs(),
-    getProblems({ limit: 1 }),
-    getGroups({ limit: 1 }),
-    getCollections({ limit: 1 }),
-    getOpenTicketCount(),
-    getDashboardAnalytics(),
-  ]);
+  const counts = await getAdminDashboardStats();
 
   const stats = [
     {
       title: "Users",
-      value: usersData.total,
+      value: counts.users,
       icon: Users,
       href: "/admin/users",
       color:
@@ -53,7 +89,7 @@ export default async function AdminDashboard() {
     },
     {
       title: "Examinations",
-      value: examsData.total,
+      value: counts.exams,
       icon: GraduationCap,
       href: "/admin/exams",
       color:
@@ -62,7 +98,7 @@ export default async function AdminDashboard() {
     },
     {
       title: "Laboratories",
-      value: Array.isArray(labsData) ? labsData.length : 0,
+      value: counts.labs,
       icon: FlaskConical,
       href: "/admin/labs",
       color:
@@ -71,7 +107,7 @@ export default async function AdminDashboard() {
     },
     {
       title: "Problems",
-      value: problemsData.total,
+      value: counts.problems,
       icon: FileQuestion,
       href: "/admin/problems",
       color:
@@ -80,7 +116,7 @@ export default async function AdminDashboard() {
     },
     {
       title: "Groups",
-      value: groupsData.total,
+      value: counts.groups,
       icon: Users,
       href: "/admin/groups",
       color:
@@ -89,7 +125,7 @@ export default async function AdminDashboard() {
     },
     {
       title: "Collections",
-      value: collectionsData.total,
+      value: counts.collections,
       icon: Library,
       href: "/admin/collections",
       color:
@@ -98,7 +134,7 @@ export default async function AdminDashboard() {
     },
     {
       title: "Open Requests",
-      value: openRequestCount,
+      value: counts.openRequests,
       icon: MessageSquare,
       href: "/admin/requests",
       color:
@@ -178,7 +214,9 @@ export default async function AdminDashboard() {
       <Separator />
 
       {/* Live Visit & Group Analytics Section */}
-      <DashboardAnalytics initialData={analyticsData} />
+      <Suspense fallback={<DashboardAnalyticsSkeleton />}>
+        <DashboardAnalyticsSection />
+      </Suspense>
 
       <Separator />
 

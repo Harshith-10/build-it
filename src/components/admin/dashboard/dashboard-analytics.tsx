@@ -17,17 +17,13 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  ResponsiveContainer,
   Tooltip as RechartsTooltip,
+  ResponsiveContainer,
   XAxis,
   YAxis,
 } from "recharts";
 import { toast } from "sonner";
-import {
-  type DashboardAnalyticsResponse,
-  type Timeframe,
-  getDashboardAnalytics,
-} from "@/actions/admin/analytics";
+import { getDashboardAnalytics } from "@/actions/admin/analytics";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,6 +41,10 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import type {
+  DashboardAnalyticsResponse,
+  Timeframe,
+} from "@/lib/analytics-time";
 
 const chartConfig = {
   visits: {
@@ -64,7 +64,9 @@ interface DashboardAnalyticsProps {
 export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
   const [data, setData] = useState<DashboardAnalyticsResponse>(initialData);
   const [timeframe, setTimeframe] = useState<Timeframe>("7d");
-  const [metricMode, setMetricMode] = useState<"visits" | "uniqueUsers">("visits");
+  const [metricMode, setMetricMode] = useState<"visits" | "uniqueUsers">(
+    "visits",
+  );
   const [isPending, startTransition] = useTransition();
   const [isMounted, setIsMounted] = useState(false);
 
@@ -101,12 +103,16 @@ export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
               <h2 className="text-xl font-bold tracking-tight">
                 Platform Traffic & Visit Analytics
               </h2>
-              <Badge variant="outline" className="text-xs bg-primary/5 text-primary border-primary/20">
+              <Badge
+                variant="outline"
+                className="text-xs bg-primary/5 text-primary border-primary/20"
+              >
                 Live Telemetry
               </Badge>
             </div>
             <p className="text-sm text-muted-foreground">
-              Real-time insights on user visits, traffic trends, and peak usage hours
+              Real-time insights on user visits, traffic trends, and peak usage
+              hours
             </p>
           </div>
 
@@ -138,7 +144,9 @@ export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
                   disabled={isPending}
                   className="h-9 gap-1.5"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isPending ? "animate-spin" : ""}`} />
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isPending ? "animate-spin" : ""}`}
+                  />
                   <span className="hidden sm:inline">Refresh</span>
                 </Button>
               </TooltipTrigger>
@@ -160,12 +168,14 @@ export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
               </div>
             </CardHeader>
             <CardContent>
-              <div className="text-3xl sm:text-4xl font-extrabold tracking-tight">{data.overview.visitsToday.toLocaleString()}</div>
+              <div className="text-3xl sm:text-4xl font-extrabold tracking-tight">
+                {data.overview.visitsToday.toLocaleString()}
+              </div>
               <div className="flex items-center gap-1.5 mt-1.5 text-xs text-muted-foreground">
                 {data.overview.visitsTodayChangePct >= 0 ? (
                   <span className="flex items-center font-medium text-emerald-600 dark:text-emerald-400">
-                    <ArrowUpRight className="h-3.5 w-3.5 mr-0.5" />
-                    +{data.overview.visitsTodayChangePct}%
+                    <ArrowUpRight className="h-3.5 w-3.5 mr-0.5" />+
+                    {data.overview.visitsTodayChangePct}%
                   </span>
                 ) : (
                   <span className="flex items-center font-medium text-rose-600 dark:text-rose-400">
@@ -192,13 +202,15 @@ export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
               </div>
             </CardHeader>
             <CardContent>
-              <div className="text-3xl sm:text-4xl font-extrabold tracking-tight">{data.overview.onlineUsersNow}</div>
+              <div className="text-3xl sm:text-4xl font-extrabold tracking-tight">
+                {data.overview.onlineUsersNow}
+              </div>
               <p className="text-xs text-muted-foreground mt-1.5">
-                Active in last 15 mins ({data.overview.uniqueUsersToday} unique today)
+                Active in last 15 mins ({data.overview.uniqueUsersToday} unique
+                today)
               </p>
             </CardContent>
           </Card>
-
 
           {/* Visits This Month */}
           <Card className="relative overflow-hidden border bg-linear-to-br from-amber-500/10 via-background to-background">
@@ -215,7 +227,8 @@ export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
                 {data.overview.visitsThisMonth.toLocaleString()}
               </div>
               <p className="text-xs text-muted-foreground mt-1.5">
-                {data.overview.totalVisitsAllTime.toLocaleString()} all-time page visits
+                {data.overview.totalVisitsAllTime.toLocaleString()} all-time
+                page visits
               </p>
             </CardContent>
           </Card>
@@ -259,28 +272,59 @@ export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
               </div>
             </CardHeader>
             <CardContent className="pt-2">
-              <ChartContainer config={chartConfig} className="h-[280px] w-full min-w-0">
+              <ChartContainer
+                config={chartConfig}
+                className="h-[280px] w-full min-w-0"
+              >
                 {!isMounted ? (
                   <div className="h-full w-full animate-pulse rounded-lg bg-muted/20" />
-                ) : currentTrends.length === 0 || currentTrends.every((t) => t.visits === 0) ? (
+                ) : currentTrends.length === 0 ||
+                  currentTrends.every((t) => t.visits === 0) ? (
                   <div className="h-full flex flex-col items-center justify-center text-muted-foreground gap-2">
                     <Activity className="h-8 w-8 stroke-1 text-muted-foreground/50" />
-                    <p className="text-sm">No traffic recorded yet in this timeframe</p>
-                    <p className="text-xs">Visits will populate as users navigate the app.</p>
+                    <p className="text-sm">
+                      No traffic recorded yet in this timeframe
+                    </p>
+                    <p className="text-xs">
+                      Visits will populate as users navigate the app.
+                    </p>
                   </div>
                 ) : (
-                  <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                  <ResponsiveContainer
+                    width="100%"
+                    height="100%"
+                    minWidth={0}
+                    minHeight={0}
+                  >
                     <AreaChart
                       data={currentTrends}
                       margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
                     >
                       <defs>
-                        <linearGradient id="colorTraffic" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="var(--primary, #3b82f6)" stopOpacity={0.4} />
-                          <stop offset="95%" stopColor="var(--primary, #3b82f6)" stopOpacity={0.0} />
+                        <linearGradient
+                          id="colorTraffic"
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2="1"
+                        >
+                          <stop
+                            offset="5%"
+                            stopColor="var(--primary, #3b82f6)"
+                            stopOpacity={0.4}
+                          />
+                          <stop
+                            offset="95%"
+                            stopColor="var(--primary, #3b82f6)"
+                            stopOpacity={0.0}
+                          />
                         </linearGradient>
                       </defs>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} opacity={0.15} />
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        vertical={false}
+                        opacity={0.15}
+                      />
                       <XAxis
                         dataKey="label"
                         tickLine={false}
@@ -331,12 +375,21 @@ export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
                 {!isMounted ? (
                   <div className="h-full w-full animate-pulse rounded-lg bg-muted/20" />
                 ) : (
-                  <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                  <ResponsiveContainer
+                    width="100%"
+                    height="100%"
+                    minWidth={0}
+                    minHeight={0}
+                  >
                     <BarChart
                       data={data.peakHours}
                       margin={{ top: 5, right: 0, left: -25, bottom: 0 }}
                     >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} opacity={0.15} />
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        vertical={false}
+                        opacity={0.15}
+                      />
                       <XAxis
                         dataKey="hour"
                         tickFormatter={(h) => (h % 4 === 0 ? `${h}h` : "")}
@@ -360,9 +413,14 @@ export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
                             const item = payload[0].payload;
                             return (
                               <div className="rounded-lg border bg-background/95 p-2 shadow-md text-xs">
-                                <p className="font-semibold text-foreground">{item.label}</p>
+                                <p className="font-semibold text-foreground">
+                                  {item.label}
+                                </p>
                                 <p className="text-muted-foreground mt-0.5">
-                                  Visits: <span className="font-bold text-foreground">{item.visits}</span>
+                                  Visits:{" "}
+                                  <span className="font-bold text-foreground">
+                                    {item.visits}
+                                  </span>
                                 </p>
                               </div>
                             );
@@ -385,7 +443,10 @@ export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
                   <Flame className="h-3.5 w-3.5 text-amber-500" />
                   Peak Hour:{" "}
                   <strong className="text-foreground">
-                    {data.peakHours.reduce((max, curr) => (curr.visits > max.visits ? curr : max), data.peakHours[0])?.label || "N/A"}
+                    {data.peakHours.reduce(
+                      (max, curr) => (curr.visits > max.visits ? curr : max),
+                      data.peakHours[0],
+                    )?.label || "N/A"}
                   </strong>
                 </span>
                 <span>Total: {data.overview.visitsThisMonth} visits</span>
@@ -393,7 +454,6 @@ export function DashboardAnalytics({ initialData }: DashboardAnalyticsProps) {
             </CardContent>
           </Card>
         </div>
-
       </div>
     </TooltipProvider>
   );

@@ -72,7 +72,10 @@ export default async function McqSessionLayout({
   });
 
   if (timing?.phase === "expired") {
-    await gradeAndFinalizeMcqAttempt(attempt.id);
+    const expiredCompletedAt = new Date(
+      Math.min(timing.graceDeadlineMs, timing.serverNowMs),
+    );
+    await gradeAndFinalizeMcqAttempt(attempt.id, expiredCompletedAt);
     redirect(`/mcq/${examId}/results`);
   }
 

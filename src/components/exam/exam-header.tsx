@@ -2,9 +2,10 @@
 
 import { Clock, LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { finishExam } from "@/actions/student/exams/exam-lifecycle";
+import { type ExamTimingSnapshot, resolveAutoSubmitRetry } from "@/lib/exam";
 import { clearExamStorage } from "@/stores/exam-store";
 import { stopShieldItLockdown } from "@/lib/shieldit/shieldit-client";
 import { SidebarTrigger } from "@/components/animate-ui/components/radix/sidebar";
@@ -31,6 +32,7 @@ interface ExamHeaderProps {
   graceExpired: boolean;
   examTitle: string;
   assignmentId: string;
+  onTimingSync?: (timing: ExamTimingSnapshot) => void;
 }
 
 export function ExamHeader({
@@ -40,45 +42,97 @@ export function ExamHeader({
   graceExpired,
   examTitle,
   assignmentId,
+  onTimingSync,
 }: ExamHeaderProps) {
   const router = useRouter();
   const [isFinishing, setIsFinishing] = useState(false);
   const [hasAutoSubmitted, setHasAutoSubmitted] = useState(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoSubmitAttemptsRef = useRef(0);
 
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleAutoSubmitRetry = useCallback(
+    (isEarlyRejection: boolean, remainingMs?: number) => {
+      const decision = resolveAutoSubmitRetry({
+        attemptNumber: autoSubmitAttemptsRef.current,
+        isEarlyRejection,
+        remainingMs,
+      });
+      autoSubmitAttemptsRef.current = decision.nextAttemptCount;
+      if (!decision.shouldRetry || decision.delayMs === null) return;
+
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+      }
+
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        setHasAutoSubmitted(false);
+      }, decision.delayMs);
+    },
+    [],
+  );
 
   const submitExam = useCallback(
     async (force: boolean = false) => {
       if (isFinishing) return;
 
+      if (force) {
+        autoSubmitAttemptsRef.current += 1;
+      }
+
       setIsFinishing(true);
       toast.info(force ? "Time's up! Submitting exam..." : "Finishing exam...");
 
-      const result = await finishExam({
-        assignmentId,
-        source: force ? "auto" : "manual",
-      });
+      try {
+        const result = await finishExam({
+          assignmentId,
+          source: force ? "auto" : "manual",
+        });
 
-      if (result.success && result.redirectPath) {
-        clearExamStorage();
+        if (result.success && result.redirectPath) {
+          clearExamStorage();
 
-        // Restore student extensions upon valid submission
-        await stopShieldItLockdown(assignmentId).catch(() => {});
+          // Restore student extensions upon valid submission
+          await stopShieldItLockdown(assignmentId).catch(() => {});
 
-        toast.success("Exam submitted successfully. Extensions restored.");
-        router.push(result.redirectPath);
-      } else {
-        toast.error(result.error || "Failed to submit exam");
-
-        // If auto-submit was rejected as early, allow retry on next tick.
-        if (force && result.timing?.timing?.phase === "before_deadline") {
-          setHasAutoSubmitted(false);
+          toast.success("Exam submitted successfully. Extensions restored.");
+          router.push(result.redirectPath);
+          return;
         }
 
+        if (result.timing?.timing) {
+          onTimingSync?.(result.timing.timing);
+        }
+
+        toast.error(result.error || "Failed to submit exam");
+
+        // Resynced server clock on early rejection prevents tight retry loops.
+        if (force) {
+          scheduleAutoSubmitRetry(
+            result.timing?.timing?.phase === "before_deadline",
+            result.timing?.timing?.remainingMs,
+          );
+        }
+        setIsFinishing(false);
+      } catch {
+        toast.error("Network error while submitting exam. Retrying...");
+        if (force) {
+          scheduleAutoSubmitRetry(false);
+        }
         setIsFinishing(false);
       }
     },
-    [assignmentId, isFinishing, router],
+    [assignmentId, isFinishing, onTimingSync, router, scheduleAutoSubmitRetry],
   );
 
   useEffect(() => {

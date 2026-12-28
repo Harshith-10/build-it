@@ -1,7 +1,13 @@
 import { notFound } from "next/navigation";
 import { getAssessmentFolder } from "@/actions/admin/assessments";
+import { getFacultyAssessments } from "@/actions/faculty/assessments";
 import { PageHeader } from "@/components/admin/page-header";
 import { FacultyAssessmentsManager } from "@/components/faculty/assessments/faculty-assessments-manager";
+import {
+  type AssessmentCategory,
+  getCategoryFromFolderBranch,
+  parseAssessmentCategoryParam,
+} from "@/lib/assessments";
 import { requireFacultyOrAdmin } from "@/lib/auth-access";
 
 export default async function FacultyAssessmentFolderPage({
@@ -16,12 +22,12 @@ export default async function FacultyAssessmentFolderPage({
   const { folderId } = await params;
   const { category } = await searchParams;
 
-  let initialCategory: "lab_assessment" | "coding_assessment" =
-    category === "coding_assessment" ? "coding_assessment" : "lab_assessment";
+  let initialCategory: AssessmentCategory =
+    parseAssessmentCategoryParam(category);
   let pageTitle =
-    initialCategory === "coding_assessment"
-      ? "General"
-      : "General Lab Assessments";
+    initialCategory === "lab_assessment"
+      ? "General Lab Assessments"
+      : "General";
   let pageDescription = "Schedule and manage assessments";
 
   if (folderId !== "unassigned") {
@@ -29,12 +35,13 @@ export default async function FacultyAssessmentFolderPage({
     if (!folder) {
       notFound();
     }
-    initialCategory =
-      folder.branch === "CODING" ? "coding_assessment" : "lab_assessment";
+    initialCategory = getCategoryFromFolderBranch(folder.branch);
     pageTitle = folder.name;
     const descriptionParts = [
       folder.code,
-      folder.semester && folder.branch !== "CODING"
+      folder.semester &&
+      folder.branch !== "CODING" &&
+      folder.branch !== "EXTERNAL"
         ? `Semester ${folder.semester}`
         : null,
       folder.description,
@@ -44,6 +51,8 @@ export default async function FacultyAssessmentFolderPage({
     }
   }
 
+  const assessments = await getFacultyAssessments();
+
   return (
     <div className="flex flex-1 flex-col gap-6 min-h-0 overflow-hidden h-full">
       <PageHeader title={pageTitle} description={pageDescription} />
@@ -51,6 +60,7 @@ export default async function FacultyAssessmentFolderPage({
         canManageAttendance={isFaculty}
         folderId={folderId}
         initialCategory={initialCategory}
+        initialAssessments={assessments}
       />
     </div>
   );

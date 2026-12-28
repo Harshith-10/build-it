@@ -1,7 +1,13 @@
 import { notFound } from "next/navigation";
-import { getAssessmentFolder } from "@/actions/admin/assessments";
+import {
+  getAssessmentFolder,
+  getAvailableLabs,
+  getCodingFolders,
+  getExternalFolders,
+} from "@/actions/admin/assessments";
 import { AssessmentsManager } from "@/components/admin/assessments/assessments-manager";
 import { PageHeader } from "@/components/admin/page-header";
+import { getCategoryFromFolderBranch } from "@/lib/assessments";
 
 export default async function AdminAssessmentFolderPage({
   params,
@@ -15,12 +21,19 @@ export default async function AdminAssessmentFolderPage({
     notFound();
   }
 
-  const initialCategory =
-    folder.branch === "CODING" ? "coding_assessment" : "lab_assessment";
+  const [labs, codingFolders, externalFolders] = await Promise.all([
+    getAvailableLabs(),
+    getCodingFolders(),
+    getExternalFolders(),
+  ]);
+
+  const initialCategory = getCategoryFromFolderBranch(folder.branch);
 
   const descriptionParts = [
     folder.code,
-    folder.semester && folder.branch !== "CODING"
+    folder.semester &&
+    folder.branch !== "CODING" &&
+    folder.branch !== "EXTERNAL"
       ? `Semester ${folder.semester}`
       : null,
     folder.description,
@@ -41,6 +54,9 @@ export default async function AdminAssessmentFolderPage({
         folderId={folder.id}
         initialCategory={initialCategory}
         initialFolder={folder}
+        initialLabs={labs}
+        initialCodingFolders={codingFolders}
+        initialExternalFolders={externalFolders}
       />
     </div>
   );

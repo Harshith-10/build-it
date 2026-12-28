@@ -33,10 +33,9 @@ export default async function FacultyAssessmentAttendancePage({
       ? groupId
       : undefined;
 
-  const isCoding = assessment.assessmentType === "coding_assessment";
   const backHref =
-    folderId === "unassigned" && isCoding
-      ? `/faculty/assessments/${folderId}?category=coding_assessment`
+    folderId === "unassigned" && assessment.assessmentType !== "lab_assessment"
+      ? `/faculty/assessments/${folderId}?category=${assessment.assessmentType}`
       : `/faculty/assessments/${folderId}`;
 
   return (

@@ -1,12 +1,13 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { cache } from "react";
 import { db } from "@/db";
 import { user } from "@/db/schema/auth";
-import { examGroupFaculty, examModerators, exams } from "@/db/schema/exams";
 import { departmentUsers } from "@/db/schema/departments";
-import { exerciseGroups } from "@/db/schema/labs";
+import { examGroupFaculty, examModerators, exams } from "@/db/schema/exams";
 import { userGroupMembers } from "@/db/schema/groups";
+import { exerciseGroups } from "@/db/schema/labs";
 import { auth } from "./auth";
 import {
   canFaculty,
@@ -15,10 +16,14 @@ import {
   normalizeFacultyPermissions,
 } from "./faculty-permissions";
 
-export async function requireAdmin() {
-  const session = await auth.api.getSession({
+const getRequestSession = cache(async () =>
+  auth.api.getSession({
     headers: await headers(),
-  });
+  }),
+);
+
+export async function requireAdmin() {
+  const session = await getRequestSession();
 
   if (!session || session.user.role !== "admin") {
     redirect("/redirect");
@@ -28,9 +33,7 @@ export async function requireAdmin() {
 }
 
 export async function requireUser() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
+  const session = await getRequestSession();
 
   if (!session) {
     redirect("/auth/sign-in");
@@ -58,13 +61,15 @@ export async function getFacultyPermissions(userId: string) {
   return normalizeFacultyPermissions(currentUser?.facultyPermissions);
 }
 
-export async function getUserDepartment(userId: string): Promise<string | null> {
-  const deptUser = await db.query.departmentUsers.findFirst({
-    where: eq(departmentUsers.userId, userId),
-    columns: { departmentId: true },
-  });
-  return deptUser?.departmentId ?? null;
-}
+export const getUserDepartment = cache(
+  async (userId: string): Promise<string | null> => {
+    const deptUser = await db.query.departmentUsers.findFirst({
+      where: eq(departmentUsers.userId, userId),
+      columns: { departmentId: true },
+    });
+    return deptUser?.departmentId ?? null;
+  },
+);
 
 // ─── Redirecting version (for pages) ─────────────────────────────────────────
 // Use this in page.tsx files — redirects on failure
@@ -108,9 +113,7 @@ export async function checkEntityPermission(options: {
   entity: FacultyPermissionEntity;
   action: FacultyPermissionAction;
 }): Promise<{ allowed: boolean; reason?: string }> {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
+  const session = await getRequestSession();
 
   if (!session) {
     return { allowed: false, reason: "Not authenticated" };
@@ -249,7 +252,7 @@ export async function ensureExamReadAccess(examId: string) {
 
 export async function getAwardMarksDeadlines(
   exerciseId: string,
-  studentIds: string[]
+  studentIds: string[],
 ): Promise<Record<string, boolean>> {
   if (studentIds.length === 0) return {};
 
@@ -279,7 +282,9 @@ export async function getAwardMarksDeadlines(
       continue;
     }
 
-    const matchedSchedules = schedules.filter((s) => groupIds.includes(s.groupId));
+    const matchedSchedules = schedules.filter((s) =>
+      groupIds.includes(s.groupId),
+    );
     if (matchedSchedules.length === 0) {
       results[studentId] = true;
       continue;
@@ -298,13 +303,14 @@ export async function getAwardMarksDeadlines(
 
 export async function checkAwardMarksWindow(
   studentId: string,
-  exerciseId: string
+  exerciseId: string,
 ): Promise<{ allowed: boolean; reason?: string }> {
   const deadlines = await getAwardMarksDeadlines(exerciseId, [studentId]);
   if (!deadlines[studentId]) {
     return {
       allowed: false,
-      reason: "Awarding marks is only allowed within 4 days after the exercise is completed.",
+      reason:
+        "Awarding marks is only allowed within 4 days after the exercise is completed.",
     };
   }
   return { allowed: true };

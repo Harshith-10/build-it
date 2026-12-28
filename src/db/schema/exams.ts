@@ -11,6 +11,7 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { MultiPartStrategyConfig } from "@/lib/coding-parts";
 import { user } from "./auth";
 import { userGroups } from "./groups";
 import { examCollections } from "./question-collections";
@@ -27,6 +28,7 @@ export const strategyTypeEnum = pgEnum("strategy_type", [
   "fixed_set",
   "difficulty_mix",
   "lab_external",
+  "multi_part",
 ]);
 
 export interface RandomNStrategyConfig {
@@ -54,6 +56,7 @@ export type StrategyConfigMap = {
   fixed_set: FixedSetStrategyConfig;
   difficulty_mix: DifficultyMixStrategyConfig;
   lab_external: LabExternalStrategyConfig;
+  multi_part: MultiPartStrategyConfig;
 };
 
 export type StrategyConfig = StrategyConfigMap[keyof StrategyConfigMap];
@@ -63,6 +66,7 @@ export const gradingStrategyEnum = pgEnum("grading_strategy", [
   "difficulty_based",
   "count_based",
   "lab_external",
+  "multi_part",
 ]);
 
 export type CountBasedStrategyConfig = {
@@ -82,6 +86,14 @@ export type GradingConfigMap = {
     mediumMarks: number;
     hardMarks: number;
   };
+  multi_part: {
+    totalMarks: number;
+    parts?: {
+      id: string;
+      title: string;
+      totalMarks: number;
+    }[];
+  };
 };
 
 export const exams = pgTable("exams", {
@@ -93,7 +105,9 @@ export const exams = pgTable("exams", {
     onDelete: "set null",
   }),
   assessmentType: text("assessment_type")
-    .$type<"exam" | "lab_assessment" | "coding_assessment">()
+    .$type<
+      "exam" | "lab_assessment" | "coding_assessment" | "external_assessment"
+    >()
     .default("exam")
     .notNull(),
   ownerId: text("owner_id"),

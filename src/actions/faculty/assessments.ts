@@ -18,6 +18,16 @@ import {
 import { labGroupFaculty } from "@/db/schema/labs";
 import { userGroups, userGroupMembers } from "@/db/schema/groups";
 import { requireFacultyOrAdmin } from "@/lib/auth-access";
+import { ASSESSMENT_CATEGORIES } from "@/lib/assessments";
+import {
+  calculateMultiPartScoreBreakdown,
+  getAttendancePostedScopesFromConfig,
+} from "@/lib/coding-parts";
+import {
+  getAuthorizedIndividualStudentIds,
+  getFacultyAuthorizedGroupIds,
+} from "@/lib/external-attendance";
+import { buildExternalAssessmentCdcReportData } from "@/lib/external-reports";
 import { getActiveSessionUserIds } from "@/lib/session-utils";
 
 export async function getFacultyAssessments() {
@@ -64,10 +74,7 @@ export async function getFacultyAssessments() {
       );
       const labExams = await db.query.exams.findMany({
         where: and(
-          inArray(exams.assessmentType, [
-            "lab_assessment",
-            "coding_assessment",
-          ]),
+          inArray(exams.assessmentType, ASSESSMENT_CATEGORIES),
           inArray(exams.labId, assignedLabIds),
         ),
         columns: { id: true, labId: true },
@@ -92,6 +99,18 @@ export async function getFacultyAssessments() {
         }
       }
     }
+
+    // Also include external assessments where this faculty is assigned to individual students
+    const externalItems = await db.query.exams.findMany({
+      where: eq(exams.assessmentType, "external_assessment"),
+      columns: { id: true, assessmentType: true, strategyConfig: true },
+    });
+    for (const ext of externalItems) {
+      const indIds = getAuthorizedIndividualStudentIds(ext, userId, false);
+      if (indIds.length > 0 && !assignedAssessmentIds.includes(ext.id)) {
+        assignedAssessmentIds.push(ext.id);
+      }
+    }
   }
 
   if (assignedAssessmentIds.length === 0 && !isAdmin) {
@@ -99,10 +118,10 @@ export async function getFacultyAssessments() {
   }
 
   const queryWhere = isAdmin
-    ? inArray(exams.assessmentType, ["lab_assessment", "coding_assessment"])
+    ? inArray(exams.assessmentType, ASSESSMENT_CATEGORIES)
     : and(
         inArray(exams.id, assignedAssessmentIds),
-        inArray(exams.assessmentType, ["lab_assessment", "coding_assessment"]),
+        inArray(exams.assessmentType, ASSESSMENT_CATEGORIES),
       );
 
   const items = await db.query.exams.findMany({
@@ -167,6 +186,7 @@ export async function getFacultyAssessments() {
       }
     }
 
+    const isExternal = item.assessmentType === "external_assessment";
     const assignedGroups = relevantGroupIds.map((groupId) => {
       const existing = existingGroupMap.get(groupId);
       const labMatch = labFacultyMap.find(
@@ -177,8 +197,10 @@ export async function getFacultyAssessments() {
         labMatch?.group?.name ||
         "Assigned Section";
 
-      const start = existing?.startTime ? new Date(existing.startTime) : null;
-      const end = existing?.endTime ? new Date(existing.endTime) : null;
+      const rawStart = existing?.startTime ?? (isExternal ? item.startTime : null);
+      const rawEnd = existing?.endTime ?? (isExternal ? item.endTime : null);
+      const start = rawStart ? new Date(rawStart) : null;
+      const end = rawEnd ? new Date(rawEnd) : null;
       let slotStatus: "unscheduled" | "upcoming" | "active" | "ended" =
         "unscheduled";
 
@@ -197,6 +219,33 @@ export async function getFacultyAssessments() {
         slotStatus,
       };
     });
+
+    if (isExternal) {
+      const allowedIndividualIds = getAuthorizedIndividualStudentIds(
+        item,
+        userId,
+        isAdmin,
+      );
+      if (allowedIndividualIds.length > 0) {
+        const start = item.startTime ? new Date(item.startTime) : null;
+        const end = item.endTime ? new Date(item.endTime) : null;
+        let slotStatus: "unscheduled" | "upcoming" | "active" | "ended" =
+          "unscheduled";
+        if (start && end) {
+          if (now < start) slotStatus = "upcoming";
+          else if (now <= end) slotStatus = "active";
+          else slotStatus = "ended";
+        }
+        assignedGroups.push({
+          groupId: "individual",
+          groupName: `Individual Students (${allowedIndividualIds.length})`,
+          startTime: start,
+          endTime: end,
+          pin: null,
+          slotStatus,
+        });
+      }
+    }
 
     const totalMarks = (item.gradingConfig as any)?.totalMarks ?? 100;
 
@@ -217,34 +266,7 @@ export async function getFacultyAllowedGroupIdsForAssessment(
   userId: string,
   assessmentId: string,
 ): Promise<string[]> {
-  const directAssigned = await db.query.examGroupFaculty.findMany({
-    where: and(
-      eq(examGroupFaculty.examId, assessmentId),
-      eq(examGroupFaculty.facultyId, userId),
-    ),
-    columns: { groupId: true },
-  });
-  const allowedGroupIds = new Set<string>(directAssigned.map((a) => a.groupId));
-
-  const examItem = await db.query.exams.findFirst({
-    where: eq(exams.id, assessmentId),
-    columns: { labId: true },
-  });
-
-  if (examItem?.labId) {
-    const labAssigned = await db.query.labGroupFaculty.findMany({
-      where: and(
-        eq(labGroupFaculty.labId, examItem.labId),
-        eq(labGroupFaculty.facultyId, userId),
-      ),
-      columns: { groupId: true },
-    });
-    for (const la of labAssigned) {
-      allowedGroupIds.add(la.groupId);
-    }
-  }
-
-  return Array.from(allowedGroupIds);
+  return getFacultyAuthorizedGroupIds(userId, assessmentId);
 }
 
 export async function scheduleAssessmentForSection(params: {
@@ -257,6 +279,17 @@ export async function scheduleAssessmentForSection(params: {
   const session = await requireFacultyOrAdmin();
   const userId = session.user.id;
   const isAdmin = session.user.role === "admin";
+
+  const targetAssessment = await db.query.exams.findFirst({
+    where: eq(exams.id, params.assessmentId),
+    columns: { assessmentType: true },
+  });
+  if (targetAssessment?.assessmentType === "external_assessment") {
+    return {
+      success: false,
+      error: "Schedule window cannot be modified by faculty for external assessments",
+    };
+  }
 
   if (!isAdmin) {
     const allowedGroupIds = await getFacultyAllowedGroupIdsForAssessment(
@@ -338,7 +371,21 @@ export async function getAssessmentSubmissions(params: {
   const userId = session.user.id;
   const isAdmin = session.user.role === "admin";
 
-  // If faculty, verify assigned groups
+  const assessmentMeta = await db.query.exams.findFirst({
+    where: eq(exams.id, params.assessmentId),
+    columns: { id: true, assessmentType: true, strategyConfig: true },
+  });
+  if (!assessmentMeta) {
+    return [];
+  }
+
+  const allowedIndividualIds = getAuthorizedIndividualStudentIds(
+    assessmentMeta,
+    userId,
+    isAdmin,
+  );
+
+  // If faculty, verify assigned groups or individual students
   let allowedGroupIds: string[] = [];
   if (!isAdmin) {
     allowedGroupIds = await getFacultyAllowedGroupIdsForAssessment(
@@ -346,31 +393,53 @@ export async function getAssessmentSubmissions(params: {
       params.assessmentId,
     );
 
-    if (allowedGroupIds.length === 0) {
+    if (allowedGroupIds.length === 0 && allowedIndividualIds.length === 0) {
       return [];
     }
 
-    if (params.groupId && !allowedGroupIds.includes(params.groupId)) {
+    if (params.groupId === "individual") {
+      if (allowedIndividualIds.length === 0) {
+        return [];
+      }
+    } else if (params.groupId && !allowedGroupIds.includes(params.groupId)) {
       return [];
     }
   }
 
-  const targetGroupIds = params.groupId
-    ? [params.groupId]
-    : allowedGroupIds.length > 0
-      ? allowedGroupIds
-      : undefined;
-
-  // Find students in these group(s)
   let studentUserIds: string[] | undefined = undefined;
-  if (targetGroupIds && targetGroupIds.length > 0) {
-    const members = await db.query.userGroupMembers.findMany({
-      where: inArray(userGroupMembers.groupId, targetGroupIds),
-      columns: { userId: true },
-    });
-    studentUserIds = Array.from(new Set(members.map((m) => m.userId)));
-    if (studentUserIds.length === 0) {
+  if (params.groupId === "individual") {
+    if (allowedIndividualIds.length === 0) {
       return [];
+    }
+    studentUserIds = allowedIndividualIds;
+  } else {
+    const targetGroupIds = params.groupId
+      ? [params.groupId]
+      : allowedGroupIds.length > 0
+        ? allowedGroupIds
+        : undefined;
+
+    if (targetGroupIds && targetGroupIds.length > 0) {
+      const members = await db.query.userGroupMembers.findMany({
+        where: inArray(userGroupMembers.groupId, targetGroupIds),
+        columns: { userId: true },
+      });
+      const combined = new Set(members.map((m) => m.userId));
+      if (!params.groupId) {
+        for (const indId of allowedIndividualIds) {
+          combined.add(indId);
+        }
+      }
+      studentUserIds = Array.from(combined);
+      if (studentUserIds.length === 0) {
+        return [];
+      }
+    } else if (!isAdmin) {
+      // Faculty only assigned to individual students (no groups)
+      studentUserIds = allowedIndividualIds;
+      if (studentUserIds.length === 0) {
+        return [];
+      }
     }
   }
 
@@ -392,6 +461,14 @@ export async function getAssessmentSubmissions(params: {
           semester: true,
         },
       },
+      submissions: {
+        columns: {
+          questionId: true,
+          testCasesPassed: true,
+          totalTestCases: true,
+          verdict: true,
+        },
+      },
     },
   });
 
@@ -405,6 +482,10 @@ export async function getAssessmentSubmissions(params: {
     user: a.user,
     status: a.status,
     score: a.score,
+    partScores:
+      Array.isArray(a.assignedParts) && a.assignedParts.length > 0
+        ? calculateMultiPartScoreBreakdown(a.assignedParts, a.submissions)
+        : [],
     startedAt: a.startedAt,
     completedAt: a.completedAt,
     createdAt: a.createdAt,
@@ -429,33 +510,45 @@ export async function deleteAssessmentSubmission(assignmentId: string) {
       return { success: false, error: "Submission record not found" };
     }
 
-    // Verify faculty permission on this assessment and section
+    // Verify faculty permission on this assessment and section / individual student
     if (!isAdmin) {
-      const allowedGroupIds = await getFacultyAllowedGroupIdsForAssessment(
-        userId,
-        assignment.examId,
+      const [allowedGroupIds, examMeta] = await Promise.all([
+        getFacultyAllowedGroupIdsForAssessment(userId, assignment.examId),
+        db.query.exams.findFirst({
+          where: eq(exams.id, assignment.examId),
+          columns: { assessmentType: true, strategyConfig: true },
+        }),
+      ]);
+
+      const allowedIndividualIds = examMeta
+        ? getAuthorizedIndividualStudentIds(examMeta, userId, false)
+        : [];
+      const isAllowedIndividual = allowedIndividualIds.includes(
+        assignment.userId,
       );
 
-      if (allowedGroupIds.length === 0) {
+      if (allowedGroupIds.length === 0 && !isAllowedIndividual) {
         return {
           success: false,
           error: "You are not authorized to delete submissions for this assessment",
         };
       }
 
-      // Verify the student belongs to one of the faculty's assigned sections
-      const studentMembership = await db.query.userGroupMembers.findFirst({
-        where: and(
-          eq(userGroupMembers.userId, assignment.userId),
-          inArray(userGroupMembers.groupId, allowedGroupIds),
-        ),
-      });
+      if (!isAllowedIndividual) {
+        // Verify the student belongs to one of the faculty's assigned sections
+        const studentMembership = await db.query.userGroupMembers.findFirst({
+          where: and(
+            eq(userGroupMembers.userId, assignment.userId),
+            inArray(userGroupMembers.groupId, allowedGroupIds),
+          ),
+        });
 
-      if (!studentMembership) {
-        return {
-          success: false,
-          error: "You are not authorized to delete submissions for students outside your assigned section",
-        };
+        if (!studentMembership) {
+          return {
+            success: false,
+            error: "You are not authorized to delete submissions for students outside your assigned section",
+          };
+        }
       }
     }
 
@@ -493,11 +586,13 @@ async function resolveFacultyAttendanceAccess(
   const assessment = await db.query.exams.findFirst({
     where: and(
       eq(exams.id, assessmentId),
-      inArray(exams.assessmentType, ["lab_assessment", "coding_assessment"]),
+      inArray(exams.assessmentType, ASSESSMENT_CATEGORIES),
     ),
     columns: {
       id: true,
+      assessmentType: true,
       attendancePosted: true,
+      strategyConfig: true,
     },
     with: {
       groups: {
@@ -520,17 +615,33 @@ async function resolveFacultyAttendanceAccess(
     authorizedGroupIds = authorizedGroupIds.filter((id) =>
       assessmentGroupSet.has(id),
     );
+  } else if (assessment.assessmentType === "external_assessment") {
+    authorizedGroupIds = [];
   }
 
-  if (authorizedGroupIds.length === 0) {
+  const allowedIndividualIds = getAuthorizedIndividualStudentIds(
+    assessment,
+    session.user.id,
+    false,
+  );
+
+  if (authorizedGroupIds.length === 0 && allowedIndividualIds.length === 0) {
     return {
       ok: false as const,
       error: "You are not assigned to any section for this assessment",
     };
   }
 
+  const isIndividualScope = filterGroupId === "individual";
+  if (isIndividualScope && allowedIndividualIds.length === 0) {
+    return {
+      ok: false as const,
+      error: "You are not assigned to any individual students for this assessment",
+    };
+  }
+
   let targetGroupIds = authorizedGroupIds;
-  if (filterGroupId && filterGroupId !== "all") {
+  if (!isIndividualScope && filterGroupId && filterGroupId !== "all") {
     if (!authorizedGroupIds.includes(filterGroupId)) {
       return {
         ok: false as const,
@@ -544,7 +655,9 @@ async function resolveFacultyAttendanceAccess(
     ok: true as const,
     assessment,
     authorizedGroupIds,
+    allowedIndividualIds,
     targetGroupIds,
+    isIndividualScope,
   };
 }
 
@@ -562,18 +675,30 @@ export async function getAvailableAssessmentSections(
     const access = await resolveFacultyAttendanceAccess(assessmentId);
     if (!access.ok) return [];
 
-    const groups = await db.query.userGroups.findMany({
-      where: inArray(userGroups.id, access.authorizedGroupIds),
-      columns: { id: true, name: true },
-      orderBy: (g, { asc }) => [asc(g.name)],
-    });
+    let sectionOptions: { id: string; name: string }[] = [];
+    if (access.authorizedGroupIds.length > 0) {
+      const groups = await db.query.userGroups.findMany({
+        where: inArray(userGroups.id, access.authorizedGroupIds),
+        columns: { id: true, name: true },
+        orderBy: (g, { asc }) => [asc(g.name)],
+      });
 
-    const filtered = groups.filter((g) => {
-      const lower = g.name.trim().toLowerCase();
-      return lower !== "all" && lower !== "all users" && lower !== "all user";
-    });
+      const filtered = groups.filter((g) => {
+        const lower = g.name.trim().toLowerCase();
+        return lower !== "all" && lower !== "all users" && lower !== "all user";
+      });
 
-    return filtered.length > 0 ? filtered : groups;
+      sectionOptions = filtered.length > 0 ? filtered : groups;
+    }
+
+    if (access.allowedIndividualIds.length > 0) {
+      sectionOptions.push({
+        id: "individual",
+        name: `Individual Students (${access.allowedIndividualIds.length})`,
+      });
+    }
+
+    return sectionOptions;
   } catch (err) {
     console.error("[getAvailableAssessmentSections]", err);
     return [];
@@ -608,39 +733,62 @@ export async function getAssessmentAttendance(
       return { success: false, error: access.error };
     }
 
-    const members = await db.query.userGroupMembers.findMany({
-      where: inArray(userGroupMembers.groupId, access.targetGroupIds),
-      with: {
-        user: {
-          columns: {
-            id: true,
-            name: true,
-            email: true,
-            username: true,
-            role: true,
-          },
-        },
-      },
-    });
-
     const studentMap = new Map<
       string,
       { id: string; name: string; email: string; username: string | null }
     >();
 
-    for (const m of members) {
-      if (
-        m.user &&
-        !studentMap.has(m.userId) &&
-        m.user.role !== "admin" &&
-        m.user.role !== "faculty"
-      ) {
-        studentMap.set(m.userId, {
-          id: m.userId,
-          name: m.user.name,
-          email: m.user.email,
-          username: m.user.username,
-        });
+    if (access.isIndividualScope) {
+      const indUsers = await db.query.user.findMany({
+        where: inArray(user.id, access.allowedIndividualIds),
+        columns: {
+          id: true,
+          name: true,
+          email: true,
+          username: true,
+          role: true,
+        },
+      });
+      for (const u of indUsers) {
+        if (u.role !== "admin" && u.role !== "faculty") {
+          studentMap.set(u.id, {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            username: u.username,
+          });
+        }
+      }
+    } else if (access.targetGroupIds.length > 0) {
+      const members = await db.query.userGroupMembers.findMany({
+        where: inArray(userGroupMembers.groupId, access.targetGroupIds),
+        with: {
+          user: {
+            columns: {
+              id: true,
+              name: true,
+              email: true,
+              username: true,
+              role: true,
+            },
+          },
+        },
+      });
+
+      for (const m of members) {
+        if (
+          m.user &&
+          !studentMap.has(m.userId) &&
+          m.user.role !== "admin" &&
+          m.user.role !== "faculty"
+        ) {
+          studentMap.set(m.userId, {
+            id: m.userId,
+            name: m.user.name,
+            email: m.user.email,
+            username: m.user.username,
+          });
+        }
       }
     }
 
@@ -678,10 +826,32 @@ export async function getAssessmentAttendance(
         return keyA.localeCompare(keyB);
       });
 
+    let attendancePosted = access.assessment.attendancePosted;
+    if (access.assessment.assessmentType === "external_assessment") {
+      const postedScopes = getAttendancePostedScopesFromConfig(
+        access.assessment.strategyConfig,
+      );
+      if (postedScopes.length === 0) {
+        attendancePosted = access.assessment.attendancePosted;
+      } else if (access.isIndividualScope) {
+        attendancePosted = postedScopes.includes("individual");
+      } else if (filterGroupId && filterGroupId !== "all") {
+        attendancePosted = postedScopes.includes(filterGroupId);
+      } else {
+        const allMyScopes = [
+          ...access.authorizedGroupIds,
+          ...(access.allowedIndividualIds.length > 0 ? ["individual"] : []),
+        ];
+        attendancePosted =
+          allMyScopes.length > 0 &&
+          allMyScopes.every((s) => postedScopes.includes(s));
+      }
+    }
+
     return {
       success: true,
       data: {
-        attendancePosted: access.assessment.attendancePosted,
+        attendancePosted,
         hasSavedSectionAttendance,
         students,
       },
@@ -707,27 +877,32 @@ export async function saveAssessmentAttendance(params: {
       return { success: false, error: access.error };
     }
 
-    const members = await db.query.userGroupMembers.findMany({
-      where: inArray(userGroupMembers.groupId, access.targetGroupIds),
-      with: {
-        user: {
-          columns: { id: true, role: true },
+    let targetStudentIds: string[] = [];
+    if (access.isIndividualScope) {
+      targetStudentIds = [...access.allowedIndividualIds];
+    } else if (access.targetGroupIds.length > 0) {
+      const members = await db.query.userGroupMembers.findMany({
+        where: inArray(userGroupMembers.groupId, access.targetGroupIds),
+        with: {
+          user: {
+            columns: { id: true, role: true },
+          },
         },
-      },
-    });
+      });
 
-    let targetStudentIds = Array.from(
-      new Set(
-        members
-          .filter(
-            (m) =>
-              m.user &&
-              m.user.role !== "admin" &&
-              m.user.role !== "faculty",
-          )
-          .map((m) => m.userId),
-      ),
-    );
+      targetStudentIds = Array.from(
+        new Set(
+          members
+            .filter(
+              (m) =>
+                m.user &&
+                m.user.role !== "admin" &&
+                m.user.role !== "faculty",
+            )
+            .map((m) => m.userId),
+        ),
+      );
+    }
 
     if (params.allStudentIds && params.allStudentIds.length > 0) {
       const allowedSet = new Set(params.allStudentIds);
@@ -766,17 +941,58 @@ export async function saveAssessmentAttendance(params: {
 
 export async function postAssessmentAttendance(
   assessmentId: string,
+  filterGroupId?: string,
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const access = await resolveFacultyAttendanceAccess(assessmentId);
+    const access = await resolveFacultyAttendanceAccess(
+      assessmentId,
+      filterGroupId,
+    );
     if (!access.ok) {
       return { success: false, error: access.error };
     }
 
-    await db
-      .update(exams)
-      .set({ attendancePosted: true })
-      .where(eq(exams.id, assessmentId));
+    if (access.assessment.assessmentType === "external_assessment") {
+      const existingScopes = getAttendancePostedScopesFromConfig(
+        access.assessment.strategyConfig,
+      );
+      const scopesToAdd = access.isIndividualScope
+        ? ["individual"]
+        : filterGroupId && filterGroupId !== "all"
+          ? [filterGroupId]
+          : [
+              ...access.authorizedGroupIds,
+              ...(access.allowedIndividualIds.length > 0
+                ? ["individual"]
+                : []),
+            ];
+
+      const mergedScopes = Array.from(
+        new Set([...existingScopes, ...scopesToAdd]),
+      );
+      const existingConfig =
+        access.assessment.strategyConfig &&
+        typeof access.assessment.strategyConfig === "object" &&
+        !Array.isArray(access.assessment.strategyConfig)
+          ? (access.assessment.strategyConfig as Record<string, unknown>)
+          : {};
+
+      await db
+        .update(exams)
+        .set({
+          attendancePosted: true,
+          strategyConfig: {
+            ...existingConfig,
+            attendancePostedScopes: mergedScopes,
+          } as typeof exams.$inferInsert.strategyConfig,
+        })
+        .where(eq(exams.id, assessmentId));
+    } else {
+      await db
+        .update(exams)
+        .set({ attendancePosted: true })
+        .where(eq(exams.id, assessmentId));
+    }
 
     revalidateAssessmentAttendancePaths(assessmentId);
     return { success: true };
@@ -784,4 +1000,16 @@ export async function postAssessmentAttendance(
     console.error("[postAssessmentAttendance]", err);
     return { success: false, error: "Failed to post assessment attendance" };
   }
+}
+
+export async function getFacultyExternalAssessmentViewReport(
+  assessmentId: string,
+) {
+  const session = await requireFacultyOrAdmin();
+  return buildExternalAssessmentCdcReportData({
+    examId: assessmentId,
+    isAdmin: session.user.role === "admin",
+    actorUserId: session.user.id,
+    actorName: session.user.name,
+  });
 }

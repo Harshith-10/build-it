@@ -7,6 +7,11 @@ import { StudentAssessmentsManager } from "@/components/student/assessments/stud
 import { db } from "@/db";
 import { labs } from "@/db/schema/labs";
 import { auth } from "@/lib/auth";
+import {
+  type AssessmentCategory,
+  getCategoryFromFolderBranch,
+  parseAssessmentCategoryParam,
+} from "@/lib/assessments";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -70,23 +75,25 @@ export default async function StudentAssessmentFolderPage({
     labMeta = lab ?? null;
   }
 
-  const initialCategory: "lab_assessment" | "coding_assessment" =
+  const initialCategory: AssessmentCategory =
     matching[0]?.assessmentType ??
-    (category === "coding_assessment" || labMeta?.branch === "CODING"
-      ? "coding_assessment"
-      : "lab_assessment");
+    (labMeta
+      ? getCategoryFromFolderBranch(labMeta.branch)
+      : parseAssessmentCategoryParam(category));
 
   const pageTitle =
     labMeta?.name ||
     matching[0]?.lab?.name ||
-    (initialCategory === "coding_assessment"
-      ? "General"
-      : "General Lab Assessments");
+    (initialCategory === "lab_assessment"
+      ? "General Lab Assessments"
+      : "General");
 
   const descriptionParts = labMeta
     ? [
         labMeta.code,
-        labMeta.semester && labMeta.branch !== "CODING"
+        labMeta.semester &&
+        labMeta.branch !== "CODING" &&
+        labMeta.branch !== "EXTERNAL"
           ? `Semester ${labMeta.semester}`
           : null,
         labMeta.description,
@@ -95,7 +102,7 @@ export default async function StudentAssessmentFolderPage({
   const pageDescription =
     descriptionParts.length > 0
       ? descriptionParts.join(" • ")
-      : "Take scheduled lab and coding assessments with proctored exam security.";
+      : "Take scheduled lab, coding, and external assessments with proctored exam security.";
 
   const serverNowMs = Date.now();
 

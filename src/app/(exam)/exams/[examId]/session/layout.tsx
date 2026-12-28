@@ -5,7 +5,9 @@ import { ExamProtection } from "@/components/exam/exam-protection";
 import { db } from "@/db";
 import { examAssignments, examAttendance } from "@/db/schema";
 import { auth } from "@/lib/auth";
+import { isNonExamAssessmentType } from "@/lib/assessments";
 import { buildExamTimingSnapshot } from "@/lib/exam";
+import { checkExternalAssessmentAttendanceAccess } from "@/lib/external-attendance";
 
 export default async function SessionLayout({
   children,
@@ -31,10 +33,12 @@ export default async function SessionLayout({
     with: {
       exam: {
         columns: {
+          id: true,
           durationMinutes: true,
           attendancePosted: true,
           assessmentType: true,
           labId: true,
+          strategyConfig: true,
         },
       },
     },
@@ -43,7 +47,15 @@ export default async function SessionLayout({
     redirect(`/exams/${examId}/onboarding`);
   }
 
-  if (assignment.exam.attendancePosted) {
+  if (assignment.exam.assessmentType === "external_assessment") {
+    const access = await checkExternalAssessmentAttendanceAccess(
+      assignment.exam,
+      session.user.id,
+    );
+    if (!access.allowed) {
+      redirect(`/exams/${examId}/onboarding`);
+    }
+  } else if (assignment.exam.attendancePosted) {
     const attendance = await db.query.examAttendance.findFirst({
       where: and(
         eq(examAttendance.examId, examId),
@@ -55,9 +67,9 @@ export default async function SessionLayout({
     }
   }
 
-  const isAssessment =
-    assignment.exam.assessmentType === "lab_assessment" ||
-    assignment.exam.assessmentType === "coding_assessment";
+  const isAssessment = isNonExamAssessmentType(
+    assignment.exam.assessmentType,
+  );
   const resultsPath = isAssessment
     ? `/assessments/${assignment.exam.labId || "general"}/${examId}/results`
     : `/exams/${examId}/results`;

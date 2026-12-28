@@ -16,7 +16,9 @@ import {
   ClipboardCheck,
   Clock,
   Code2,
+  FileText,
   FlaskConical,
+  Globe,
   GraduationCap,
   Loader2,
   MoreHorizontal,
@@ -31,6 +33,7 @@ import { toast } from "sonner";
 
 import {
   getFacultyAssessments,
+  getFacultyExternalAssessmentViewReport,
   scheduleAssessmentForSection,
 } from "@/actions/faculty/assessments";
 
@@ -70,7 +73,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import type { AssessmentCategory } from "@/lib/assessments";
+import { getMultiPartStrategyParts } from "@/lib/coding-parts";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
+import { exportExamCdcReportPDF } from "@/lib/export-exam-cdc-pdf";
 
 type FacultyAssessmentItem = Awaited<
   ReturnType<typeof getFacultyAssessments>
@@ -148,25 +154,68 @@ function renderStatusBadge(status: string) {
   }
 }
 
+function buildFacultyCustomFolders(items: FacultyAssessmentItem[]) {
+  const folderMap = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      description?: string | null;
+      assessments: FacultyAssessmentItem[];
+      activeCount: number;
+    }
+  >();
+
+  items.forEach((item) => {
+    const fId = item.labId || "unassigned";
+    const folderName = item.lab?.name || "General";
+    const folderDesc =
+      (item.lab as any)?.description || item.description || null;
+
+    if (!folderMap.has(fId)) {
+      folderMap.set(fId, {
+        id: fId,
+        name: folderName,
+        description: folderDesc,
+        assessments: [],
+        activeCount: 0,
+      });
+    }
+    const entry = folderMap.get(fId)!;
+    entry.assessments.push(item);
+    const hasActive = item.assignedGroups.some(
+      (g) => g.slotStatus === "active",
+    );
+    if (hasActive) entry.activeCount++;
+  });
+
+  return Array.from(folderMap.values());
+}
+
 export function FacultyAssessmentsManager({
   canManageAttendance = true,
   folderId,
   initialCategory = "lab_assessment",
+  initialAssessments,
 }: {
   canManageAttendance?: boolean;
   folderId?: string;
-  initialCategory?: "lab_assessment" | "coding_assessment";
+  initialCategory?: AssessmentCategory;
+  initialAssessments?: FacultyAssessmentItem[];
 }) {
   const router = useRouter();
-  const [assessments, setAssessments] = useState<FacultyAssessmentItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedCategory, setSelectedCategory] = useState<
-    "lab_assessment" | "coding_assessment"
-  >(initialCategory);
+  const hasInitialAssessments = initialAssessments !== undefined;
+  const [assessments, setAssessments] = useState<FacultyAssessmentItem[]>(
+    initialAssessments ?? [],
+  );
+  const [loading, setLoading] = useState(!hasInitialAssessments);
+  const [hasLoaded, setHasLoaded] = useState(hasInitialAssessments);
+  const [selectedCategory, setSelectedCategory] =
+    useState<AssessmentCategory>(initialCategory);
   const selectedLabId =
     folderId && selectedCategory === "lab_assessment" ? folderId : null;
-  const selectedCodingFolderId =
-    folderId && selectedCategory === "coding_assessment" ? folderId : null;
+  const selectedCustomFolderId =
+    folderId && selectedCategory !== "lab_assessment" ? folderId : null;
   const [selectedSectionFilter, setSelectedSectionFilter] =
     useState<string>("all");
 
@@ -192,7 +241,9 @@ export function FacultyAssessmentsManager({
   }, [initialCategory]);
 
   useEffect(() => {
-    loadAssessments();
+    if (!hasInitialAssessments) {
+      loadAssessments();
+    }
   }, []);
 
   async function loadAssessments() {
@@ -200,11 +251,32 @@ export function FacultyAssessmentsManager({
       setLoading(true);
       const data = await getFacultyAssessments();
       setAssessments(data);
+      setHasLoaded(true);
     } catch (err) {
       console.error(err);
       toast.error("Failed to load assigned assessments");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleViewReport(assessmentId: string) {
+    const toastId = toast.loading("Generating PDF report...");
+    try {
+      const res = await getFacultyExternalAssessmentViewReport(assessmentId);
+      if (!res.success || !res.data) {
+        toast.error(res.error || "Failed to generate report", {
+          id: toastId,
+        });
+        return;
+      }
+      await exportExamCdcReportPDF(res.data);
+      toast.success("Report PDF downloaded!", { id: toastId });
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to generate PDF report",
+        { id: toastId },
+      );
     }
   }
 
@@ -216,6 +288,11 @@ export function FacultyAssessmentsManager({
 
   const codingAssessments = useMemo(
     () => assessments.filter((a) => a.assessmentType === "coding_assessment"),
+    [assessments],
+  );
+
+  const externalAssessments = useMemo(
+    () => assessments.filter((a) => a.assessmentType === "external_assessment"),
     [assessments],
   );
 
@@ -266,44 +343,16 @@ export function FacultyAssessmentsManager({
     return labFolders.find((f) => f.id === selectedLabId) || null;
   }, [selectedLabId, labFolders]);
 
-  // Unique coding assessment folders
-  const codingFolders = useMemo(() => {
-    const folderMap = new Map<
-      string,
-      {
-        id: string;
-        name: string;
-        description?: string | null;
-        assessments: FacultyAssessmentItem[];
-        activeCount: number;
-      }
-    >();
+  // Unique coding & external assessment folders
+  const codingFolders = useMemo(
+    () => buildFacultyCustomFolders(codingAssessments),
+    [codingAssessments],
+  );
 
-    codingAssessments.forEach((item) => {
-      const folderId = item.labId || "unassigned";
-      const folderName = item.lab?.name || "General";
-      const folderDesc =
-        (item.lab as any)?.description || item.description || null;
-
-      if (!folderMap.has(folderId)) {
-        folderMap.set(folderId, {
-          id: folderId,
-          name: folderName,
-          description: folderDesc,
-          assessments: [],
-          activeCount: 0,
-        });
-      }
-      const entry = folderMap.get(folderId)!;
-      entry.assessments.push(item);
-      const hasActive = item.assignedGroups.some(
-        (g) => g.slotStatus === "active",
-      );
-      if (hasActive) entry.activeCount++;
-    });
-
-    return Array.from(folderMap.values());
-  }, [codingAssessments]);
+  const externalFolders = useMemo(
+    () => buildFacultyCustomFolders(externalAssessments),
+    [externalAssessments],
+  );
 
   const displayedRawAssessments = useMemo(() => {
     if (selectedCategory === "lab_assessment") {
@@ -313,17 +362,22 @@ export function FacultyAssessmentsManager({
           )
         : [];
     }
-    return selectedCodingFolderId
-      ? codingAssessments.filter(
-          (a) => (a.labId || "unassigned") === selectedCodingFolderId,
+    const items =
+      selectedCategory === "external_assessment"
+        ? externalAssessments
+        : codingAssessments;
+    return selectedCustomFolderId
+      ? items.filter(
+          (a) => (a.labId || "unassigned") === selectedCustomFolderId,
         )
       : [];
   }, [
     selectedCategory,
     selectedLabId,
-    selectedCodingFolderId,
+    selectedCustomFolderId,
     labAssessments,
     codingAssessments,
+    externalAssessments,
   ]);
 
   // Available sections within current view for filtering
@@ -381,6 +435,10 @@ export function FacultyAssessmentsManager({
         }
 
         const sectionNames = groups.map((g) => g.groupName);
+        const multiParts = getMultiPartStrategyParts(
+          item.strategyType,
+          item.strategyConfig,
+        );
 
         rows.push({
           id: item.id,
@@ -388,7 +446,9 @@ export function FacultyAssessmentsManager({
           title: item.title,
           description: item.description,
           assessmentType: item.assessmentType,
-          strategyType: "Random N",
+          strategyType: multiParts
+            ? `${multiParts.length} ${multiParts.length === 1 ? "Part" : "Parts"}`
+            : "Random N",
           sectionNames,
           groupId: null,
           startTime: repGroup?.startTime || item.startTime || null,
@@ -421,13 +481,20 @@ export function FacultyAssessmentsManager({
           else status = "Upcoming";
         }
 
+        const multiParts = getMultiPartStrategyParts(
+          item.strategyType,
+          item.strategyConfig,
+        );
+
         rows.push({
           id: `${item.id}-${matchingGroup.groupId}`,
           assessmentId: item.id,
           title: item.title,
           description: item.description,
           assessmentType: item.assessmentType,
-          strategyType: "Random N",
+          strategyType: multiParts
+            ? `${multiParts.length} ${multiParts.length === 1 ? "Part" : "Parts"}`
+            : "Random N",
           sectionNames: [matchingGroup.groupName],
           groupId: matchingGroup.groupId,
           startTime: matchingGroup.startTime ?? null,
@@ -661,12 +728,19 @@ export function FacultyAssessmentsManager({
                     Submissions
                   </Link>
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => openScheduleDialog(item, targetGroup)}
-                >
-                  <Clock className="w-4 h-4 mr-2" />
-                  Schedule Window
-                </DropdownMenuItem>
+                {item.assessmentType === "external_assessment" ? (
+                  <DropdownMenuItem onClick={() => handleViewReport(item.id)}>
+                    <FileText className="w-4 h-4 mr-2" />
+                    View Report
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem
+                    onClick={() => openScheduleDialog(item, targetGroup)}
+                  >
+                    <Clock className="w-4 h-4 mr-2" />
+                    Schedule Window
+                  </DropdownMenuItem>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           );
@@ -721,7 +795,7 @@ export function FacultyAssessmentsManager({
             <FlaskConical className="h-3.5 w-3.5 text-violet-500" />
             Lab Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400 font-normal">
-              {loading ? "-" : labFolders.length}
+              {loading && !hasLoaded ? "-" : labFolders.length}
             </span>
           </button>
 
@@ -747,7 +821,35 @@ export function FacultyAssessmentsManager({
             <Code2 className="h-3.5 w-3.5 text-cyan-500" />
             Coding Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 font-normal">
-              {loading ? "-" : codingFolders.length}
+              {loading && !hasLoaded ? "-" : codingFolders.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedSectionFilter("all");
+              if (folderId) {
+                router.push(
+                  "/faculty/assessments?category=external_assessment",
+                );
+              } else {
+                setSelectedCategory("external_assessment");
+                router.replace(
+                  "/faculty/assessments?category=external_assessment",
+                );
+              }
+            }}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+              selectedCategory === "external_assessment"
+                ? "bg-background text-foreground shadow-xs font-semibold"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Globe className="h-3.5 w-3.5 text-amber-500" />
+            External Assessments
+            <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 font-normal">
+              {loading && !hasLoaded ? "-" : externalFolders.length}
             </span>
           </button>
         </div>
@@ -771,14 +873,20 @@ export function FacultyAssessmentsManager({
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <p className="text-xs text-muted-foreground">
-              {labFolders.length} lab subject
-              {labFolders.length !== 1 ? "s" : ""} &bull;{" "}
-              {labAssessments.length} assessment
-              {labAssessments.length !== 1 ? "s" : ""}
+              {loading && !hasLoaded
+                ? "Loading lab subjects..."
+                : `${labFolders.length} lab subject${labFolders.length !== 1 ? "s" : ""} • ${labAssessments.length} assessment${labAssessments.length !== 1 ? "s" : ""}`}
             </p>
           </div>
 
-          {labFolders.length === 0 ? (
+          {loading && !hasLoaded ? (
+            <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground mb-2" />
+              <p className="text-sm text-muted-foreground">
+                Loading lab assessments...
+              </p>
+            </div>
+          ) : labFolders.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
               <FlaskConical className="h-8 w-8 text-muted-foreground/60 mb-2" />
               <p className="text-sm font-medium text-foreground">
@@ -843,77 +951,108 @@ export function FacultyAssessmentsManager({
         </div>
       )}
 
-      {/* ─── CODING ASSESSMENT FOLDERS GRID (FACULTY ROOT VIEW) ──────────── */}
-      {selectedCategory === "coding_assessment" && !selectedCodingFolderId && (
-        <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-muted-foreground">
-              {codingFolders.length} folder
-              {codingFolders.length !== 1 ? "s" : ""} &bull;{" "}
-              {codingAssessments.length} assessment
-              {codingAssessments.length !== 1 ? "s" : ""}
-            </p>
-          </div>
+      {/* ─── CODING & EXTERNAL ASSESSMENT FOLDERS GRID (FACULTY ROOT VIEW) ─ */}
+      {selectedCategory !== "lab_assessment" &&
+        !selectedCustomFolderId &&
+        (() => {
+          const isExternal = selectedCategory === "external_assessment";
+          const activeFolders = isExternal ? externalFolders : codingFolders;
+          const activeAssessments = isExternal
+            ? externalAssessments
+            : codingAssessments;
 
-          {codingFolders.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
-              <Code2 className="h-8 w-8 text-muted-foreground/60 mb-2" />
-              <p className="text-sm font-medium text-foreground">
-                No coding assessments assigned
-              </p>
-              <p className="text-xs text-muted-foreground mt-1">
-                You have not been assigned to any coding assessment sections
-                yet.
-              </p>
-            </div>
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {codingFolders.map((folder) => (
-                <Link
-                  key={folder.id}
-                  href={`/faculty/assessments/${folder.id}${folder.id === "unassigned" ? "?category=coding_assessment" : ""}`}
-                  className="border rounded-lg p-4 flex flex-col gap-3 hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer min-w-0 bg-card"
-                >
-                  <div className="flex items-start justify-between gap-2 min-w-0">
-                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                      <div className="p-2 rounded-md bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 shrink-0 mt-0.5">
-                        <Code2 className="h-4 w-4" />
+          return (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-muted-foreground">
+                  {loading && !hasLoaded
+                    ? "Loading folders..."
+                    : `${activeFolders.length} folder${activeFolders.length !== 1 ? "s" : ""} • ${activeAssessments.length} assessment${activeAssessments.length !== 1 ? "s" : ""}`}
+                </p>
+              </div>
+
+              {loading && !hasLoaded ? (
+                <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
+                  <Loader2 className="h-6 w-6 animate-spin text-muted-foreground mb-2" />
+                  <p className="text-sm text-muted-foreground">
+                    Loading {isExternal ? "external" : "coding"} assessments...
+                  </p>
+                </div>
+              ) : activeFolders.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
+                  {isExternal ? (
+                    <Globe className="h-8 w-8 text-muted-foreground/60 mb-2" />
+                  ) : (
+                    <Code2 className="h-8 w-8 text-muted-foreground/60 mb-2" />
+                  )}
+                  <p className="text-sm font-medium text-foreground">
+                    No {isExternal ? "external" : "coding"} assessments assigned
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    You have not been assigned to any{" "}
+                    {isExternal ? "external" : "coding"} assessment sections
+                    yet.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {activeFolders.map((folder) => (
+                    <Link
+                      key={folder.id}
+                      href={`/faculty/assessments/${folder.id}${folder.id === "unassigned" ? `?category=${selectedCategory}` : ""}`}
+                      className="border rounded-lg p-4 flex flex-col gap-3 hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer min-w-0 bg-card"
+                    >
+                      <div className="flex items-start justify-between gap-2 min-w-0">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <div
+                            className={`p-2 rounded-md shrink-0 mt-0.5 ${
+                              isExternal
+                                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                                : "bg-cyan-500/10 text-cyan-600 dark:text-cyan-400"
+                            }`}
+                          >
+                            {isExternal ? (
+                              <Globe className="h-4 w-4" />
+                            ) : (
+                              <Code2 className="h-4 w-4" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <span className="font-semibold text-sm break-words text-foreground">
+                              {folder.name}
+                            </span>
+                            {folder.description && (
+                              <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">
+                                {folder.description}
+                              </p>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <span className="font-semibold text-sm break-words text-foreground">
-                          {folder.name}
+
+                      <div className="flex items-center justify-between mt-auto pt-2 border-t text-xs text-muted-foreground">
+                        <span>
+                          {folder.assessments.length} assessment
+                          {folder.assessments.length !== 1 ? "s" : ""}
                         </span>
-                        {folder.description && (
-                          <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">
-                            {folder.description}
-                          </p>
+                        {folder.activeCount > 0 ? (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                            {folder.activeCount} active now
+                          </span>
+                        ) : (
+                          <span>Open Folder &rarr;</span>
                         )}
                       </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between mt-auto pt-2 border-t text-xs text-muted-foreground">
-                    <span>
-                      {folder.assessments.length} assessment
-                      {folder.assessments.length !== 1 ? "s" : ""}
-                    </span>
-                    {folder.activeCount > 0 ? (
-                      <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                        {folder.activeCount} active now
-                      </span>
-                    ) : (
-                      <span>Open Folder &rarr;</span>
-                    )}
-                  </div>
-                </Link>
-              ))}
+                    </Link>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-        </div>
-      )}
+          );
+        })()}
 
-      {/* ─── 3. INSIDE LAB OR CODING ASSESSMENTS: DATA TABLE VIEW ──────────── */}
-      {((selectedCategory === "coding_assessment" && selectedCodingFolderId) ||
+      {/* ─── 3. INSIDE FOLDER: DATA TABLE VIEW ──────────────────────────────── */}
+      {((selectedCategory !== "lab_assessment" && selectedCustomFolderId) ||
         (selectedCategory === "lab_assessment" && selectedLabId)) && (
         <div className="flex flex-1 flex-col gap-4 min-h-0 h-full w-full">
           {/* Table Toolbar: Search, Section Filter & View Options */}
@@ -1013,7 +1152,9 @@ export function FacultyAssessmentsManager({
                         <p className="text-xs text-muted-foreground">
                           {selectedCategory === "lab_assessment"
                             ? `No assessments assigned in ${selectedLab?.name || "this lab"} yet.`
-                            : "No coding assessments assigned yet."}
+                            : selectedCategory === "external_assessment"
+                              ? "No external assessments assigned yet."
+                              : "No coding assessments assigned yet."}
                         </p>
                       </div>
                     </TableCell>

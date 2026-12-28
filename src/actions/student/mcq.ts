@@ -17,10 +17,12 @@ import {
   mcqQuestions,
 } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
+import type { ExamTimingSnapshot } from "@/lib/exam";
 import {
   buildAssignedMcqSlots,
   buildMcqTimingSnapshot,
   deriveMcqExamStatus,
+  getExpiredMcqAttemptCompletedAt,
   type McqShuffleMode,
   normalizeMcqSelectedOptions,
   resolveCorrectOptions,
@@ -306,6 +308,23 @@ export async function initializeMcqAttempt(
         redirectPath: `/mcq/${examId}/results`,
       };
     }
+
+    if (existing.status === "in_progress") {
+      const completedAt = getExpiredMcqAttemptCompletedAt({
+        startedAt: existing.startedAt,
+        durationMinutes: exam.durationMinutes,
+        windowEndTime: effectiveEnd,
+      });
+      if (completedAt) {
+        await gradeAndFinalizeMcqAttempt(existing.id, completedAt);
+        return {
+          success: true,
+          alreadyCompleted: true,
+          redirectPath: `/mcq/${examId}/results`,
+        };
+      }
+    }
+
     return { success: true, attemptId: existing.id };
   }
 
@@ -420,16 +439,19 @@ export async function saveMcqAnswer({
     return { success: false, error: "Exam already submitted." };
   }
 
-  const resolvedWindow = await resolveStudentMcqWindow(
-    attempt.examId,
-    session.user.id,
-  );
+  const resolved = await resolveStudentMcqWindow(attempt.examId, session.user.id);
   const timing = buildMcqTimingSnapshot({
     startedAt: attempt.startedAt,
     durationMinutes: attempt.exam.durationMinutes,
-    windowEndTime: resolvedWindow?.effectiveEnd ?? attempt.exam.endTime,
+    windowEndTime: resolved?.effectiveEnd ?? attempt.exam.endTime,
   });
   if (!timing || timing.phase !== "before_deadline") {
+    if (timing?.phase === "expired") {
+      const expiredCompletedAt = new Date(
+        Math.min(timing.graceDeadlineMs, timing.serverNowMs),
+      );
+      await gradeAndFinalizeMcqAttempt(attemptId, expiredCompletedAt);
+    }
     return {
       success: false,
       error:
@@ -470,7 +492,7 @@ export async function saveMcqAnswer({
     if (!lockedAttempt) {
       return { success: false, error: "Attempt not found." };
     }
-    if (lockedAttempt.status === "completed" || lockedAttempt.isTerminated) {
+    if (lockedAttempt.status !== "in_progress" || lockedAttempt.isTerminated) {
       return { success: false, error: "Exam already submitted." };
     }
 
@@ -524,7 +546,10 @@ export async function saveMcqAnswer({
   });
 }
 
-export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
+export async function gradeAndFinalizeMcqAttempt(
+  attemptId: string,
+  completedAtOverride?: Date,
+) {
   const session = await auth.api.getSession({
     headers: await headers(),
   });
@@ -532,7 +557,9 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
     return null;
   }
 
-  return await db.transaction(async (tx) => {
+  const completedAt = completedAtOverride ?? new Date();
+
+  return db.transaction(async (tx) => {
     const [lockedAttempt] = await tx
       .select()
       .from(mcqAttempts)
@@ -556,7 +583,7 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
           status: "completed",
           score: 0,
           correctCount: 0,
-          completedAt: new Date(),
+          completedAt,
         })
         .where(
           and(
@@ -569,15 +596,18 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
       return updated ?? lockedAttempt;
     }
 
-    const [exam, answers] = await Promise.all([
+    const [examRow, answers] = await Promise.all([
       tx.query.mcqExams.findFirst({
         where: eq(mcqExams.id, lockedAttempt.examId),
         columns: { marksPerQuestion: true },
       }),
-      tx.query.mcqAttemptAnswers.findMany({
-        where: eq(mcqAttemptAnswers.attemptId, attemptId),
-      }),
+      tx
+        .select()
+        .from(mcqAttemptAnswers)
+        .where(eq(mcqAttemptAnswers.attemptId, attemptId)),
     ]);
+
+    if (!examRow) return null;
 
     const assignedIds = lockedAttempt.assignedQuestions.map(
       (s) => s.questionId,
@@ -590,7 +620,6 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
           })
         : [];
 
-    const marksPerQuestion = exam?.marksPerQuestion ?? 1;
     const questionMap = new Map(questionRows.map((q) => [q.id, q]));
     const answerMap = new Map(answers.map((a) => [a.questionId, a]));
 
@@ -608,7 +637,7 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
       const scored = scoreMcqQuestion({
         selectedOptions,
         correctOptions,
-        marksPerQuestion,
+        marksPerQuestion: examRow.marksPerQuestion,
       });
       totalScore += scored.earnedMarks;
       if (scored.isFullyCorrect) {
@@ -624,7 +653,7 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
         status: "completed",
         correctCount,
         score,
-        completedAt: new Date(),
+        completedAt,
       })
       .where(
         and(
@@ -641,6 +670,7 @@ export async function gradeAndFinalizeMcqAttempt(attemptId: string) {
 
 export async function finishMcqAttempt({
   attemptId,
+  source = "manual",
 }: {
   attemptId: string;
   source?: "manual" | "auto";
@@ -648,6 +678,7 @@ export async function finishMcqAttempt({
   success: boolean;
   redirectPath?: string;
   error?: string;
+  timing?: ExamTimingSnapshot;
 }> {
   const session = await auth.api.getSession({
     headers: await headers(),
@@ -658,6 +689,14 @@ export async function finishMcqAttempt({
 
   const attempt = await db.query.mcqAttempts.findFirst({
     where: eq(mcqAttempts.id, attemptId),
+    with: {
+      exam: {
+        columns: {
+          durationMinutes: true,
+          endTime: true,
+        },
+      },
+    },
   });
   if (!attempt || attempt.userId !== session.user.id) {
     return { success: false, error: "Attempt not found." };
@@ -670,7 +709,28 @@ export async function finishMcqAttempt({
     };
   }
 
-  await gradeAndFinalizeMcqAttempt(attemptId);
+  const resolved = await resolveStudentMcqWindow(attempt.examId, session.user.id);
+  const timing = buildMcqTimingSnapshot({
+    startedAt: attempt.startedAt,
+    durationMinutes: attempt.exam.durationMinutes,
+    windowEndTime: resolved?.effectiveEnd ?? attempt.exam.endTime,
+  });
+
+  // Auto-submit is only valid once the server-computed deadline is reached.
+  if (source === "auto" && timing?.phase === "before_deadline") {
+    return {
+      success: false,
+      error: "Auto-submit attempted before server deadline. Timer was resynced.",
+      timing,
+    };
+  }
+
+  const completedAtOverride =
+    timing?.phase === "expired"
+      ? new Date(Math.min(timing.graceDeadlineMs, timing.serverNowMs))
+      : undefined;
+
+  await gradeAndFinalizeMcqAttempt(attemptId, completedAtOverride);
   revalidatePath("/mcq");
   revalidatePath(`/mcq/${attempt.examId}/results`);
 

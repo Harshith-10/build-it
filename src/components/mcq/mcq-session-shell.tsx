@@ -39,6 +39,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { McqOptionKey, McqQuestionType } from "@/db/schema/mcq";
 import type { ExamTimingSnapshot } from "@/lib/exam";
+import { resolveAutoSubmitRetry } from "@/lib/exam";
 import { sortMcqOptions } from "@/lib/mcq";
 import {
   stopShieldItLockdown,
@@ -286,6 +287,8 @@ export function McqSessionShell({
   );
   const [isFinishing, setIsFinishing] = useState(false);
   const [hasAutoSubmitted, setHasAutoSubmitted] = useState(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoSubmitAttemptsRef = useRef(0);
   const [showSubmitDialog, setShowSubmitDialog] = useState(false);
   const reportedShieldItDisableRef = useRef(false);
 
@@ -307,6 +310,14 @@ export function McqSessionShell({
       );
     }
   }, [isInstalled, isFinishing, isShieldItRequired]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setSyncedNowMs(Date.now() + serverOffsetMs);
@@ -349,41 +360,85 @@ export function McqSessionShell({
     };
   }, [attemptId, examId]);
 
+  const scheduleAutoSubmitRetry = useCallback(
+    (isEarlyRejection: boolean, remainingMs?: number) => {
+      const decision = resolveAutoSubmitRetry({
+        attemptNumber: autoSubmitAttemptsRef.current,
+        isEarlyRejection,
+        remainingMs,
+      });
+      autoSubmitAttemptsRef.current = decision.nextAttemptCount;
+      if (!decision.shouldRetry || decision.delayMs === null) return;
+
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+      }
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        setHasAutoSubmitted(false);
+      }, decision.delayMs);
+    },
+    [],
+  );
+
   const submitExam = useCallback(
     async (force = false) => {
       if (isFinishing) return;
+      if (force) {
+        autoSubmitAttemptsRef.current += 1;
+      }
       setIsFinishing(true);
       toast.info(
         force ? "Time's up! Submitting MCQ exam..." : "Submitting exam...",
       );
 
-      const res = await finishMcqAttempt({
-        attemptId,
-        source: force ? "auto" : "manual",
-      });
+      try {
+        const res = await finishMcqAttempt({
+          attemptId,
+          source: force ? "auto" : "manual",
+        });
 
-      if (res.success && res.redirectPath) {
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("mcq-submitting"));
-          try {
-            window.sessionStorage.removeItem(timerStorageKey);
-            window.sessionStorage.removeItem(indexStorageKey);
-          } catch {
-            // Ignore storage errors
+        if (res.success && res.redirectPath) {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("mcq-submitting"));
+            try {
+              window.sessionStorage.removeItem(timerStorageKey);
+              window.sessionStorage.removeItem(indexStorageKey);
+            } catch {
+              // Ignore storage errors
+            }
           }
+          if (isShieldItRequired) {
+            await stopShieldItLockdown(examId).catch(() => {});
+          }
+          if (document.fullscreenElement) {
+            await document.exitFullscreen().catch(() => {});
+          }
+          toast.success("MCQ exam submitted successfully.");
+          router.push(res.redirectPath);
+          return;
         }
-        if (isShieldItRequired) {
-          await stopShieldItLockdown(examId).catch(() => {});
+
+        if (res.timing) {
+          setTiming(res.timing);
+          setServerOffsetMs(res.timing.serverNowMs - Date.now());
+          setSyncedNowMs(res.timing.serverNowMs);
         }
-        if (document.fullscreenElement) {
-          await document.exitFullscreen().catch(() => {});
-        }
-        toast.success("MCQ exam submitted successfully.");
-        router.push(res.redirectPath);
-      } else {
+
         toast.error(res.error || "Failed to submit exam");
         setIsFinishing(false);
-        if (force) setHasAutoSubmitted(false);
+        if (force) {
+          scheduleAutoSubmitRetry(
+            res.timing?.phase === "before_deadline",
+            res.timing?.remainingMs,
+          );
+        }
+      } catch {
+        toast.error("Network error while submitting exam. Retrying...");
+        setIsFinishing(false);
+        if (force) {
+          scheduleAutoSubmitRetry(false);
+        }
       }
     },
     [
@@ -393,6 +448,7 @@ export function McqSessionShell({
       isFinishing,
       isShieldItRequired,
       router,
+      scheduleAutoSubmitRetry,
       timerStorageKey,
     ],
   );
