@@ -219,7 +219,8 @@ async function main() {
 
   await db.execute(sql`
     ALTER TABLE "mcq_attempt_answers"
-      ADD COLUMN IF NOT EXISTS "selected_options" jsonb DEFAULT '[]'::jsonb NOT NULL;
+      ADD COLUMN IF NOT EXISTS "selected_options" jsonb DEFAULT '[]'::jsonb NOT NULL,
+      ADD COLUMN IF NOT EXISTS "marked_for_review" boolean DEFAULT false NOT NULL;
   `);
 
   console.log("MCQ Examinations tables created successfully!");
