@@ -196,14 +196,20 @@ export function FacultyAssessmentsManager({
   canManageAttendance = true,
   folderId,
   initialCategory = "lab_assessment",
+  initialAssessments,
 }: {
   canManageAttendance?: boolean;
   folderId?: string;
   initialCategory?: AssessmentCategory;
+  initialAssessments?: FacultyAssessmentItem[];
 }) {
   const router = useRouter();
-  const [assessments, setAssessments] = useState<FacultyAssessmentItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const hasInitialAssessments = initialAssessments !== undefined;
+  const [assessments, setAssessments] = useState<FacultyAssessmentItem[]>(
+    initialAssessments ?? [],
+  );
+  const [loading, setLoading] = useState(!hasInitialAssessments);
+  const [hasLoaded, setHasLoaded] = useState(hasInitialAssessments);
   const [selectedCategory, setSelectedCategory] =
     useState<AssessmentCategory>(initialCategory);
   const selectedLabId =
@@ -235,7 +241,9 @@ export function FacultyAssessmentsManager({
   }, [initialCategory]);
 
   useEffect(() => {
-    loadAssessments();
+    if (!hasInitialAssessments) {
+      loadAssessments();
+    }
   }, []);
 
   async function loadAssessments() {
@@ -243,6 +251,7 @@ export function FacultyAssessmentsManager({
       setLoading(true);
       const data = await getFacultyAssessments();
       setAssessments(data);
+      setHasLoaded(true);
     } catch (err) {
       console.error(err);
       toast.error("Failed to load assigned assessments");
@@ -786,7 +795,7 @@ export function FacultyAssessmentsManager({
             <FlaskConical className="h-3.5 w-3.5 text-violet-500" />
             Lab Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400 font-normal">
-              {loading ? "-" : labFolders.length}
+              {loading && !hasLoaded ? "-" : labFolders.length}
             </span>
           </button>
 
@@ -812,7 +821,7 @@ export function FacultyAssessmentsManager({
             <Code2 className="h-3.5 w-3.5 text-cyan-500" />
             Coding Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 font-normal">
-              {loading ? "-" : codingFolders.length}
+              {loading && !hasLoaded ? "-" : codingFolders.length}
             </span>
           </button>
 
@@ -840,7 +849,7 @@ export function FacultyAssessmentsManager({
             <Globe className="h-3.5 w-3.5 text-amber-500" />
             External Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 font-normal">
-              {loading ? "-" : externalFolders.length}
+              {loading && !hasLoaded ? "-" : externalFolders.length}
             </span>
           </button>
         </div>
@@ -864,14 +873,20 @@ export function FacultyAssessmentsManager({
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <p className="text-xs text-muted-foreground">
-              {labFolders.length} lab subject
-              {labFolders.length !== 1 ? "s" : ""} &bull;{" "}
-              {labAssessments.length} assessment
-              {labAssessments.length !== 1 ? "s" : ""}
+              {loading && !hasLoaded
+                ? "Loading lab subjects..."
+                : `${labFolders.length} lab subject${labFolders.length !== 1 ? "s" : ""} • ${labAssessments.length} assessment${labAssessments.length !== 1 ? "s" : ""}`}
             </p>
           </div>
 
-          {labFolders.length === 0 ? (
+          {loading && !hasLoaded ? (
+            <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground mb-2" />
+              <p className="text-sm text-muted-foreground">
+                Loading lab assessments...
+              </p>
+            </div>
+          ) : labFolders.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
               <FlaskConical className="h-8 w-8 text-muted-foreground/60 mb-2" />
               <p className="text-sm font-medium text-foreground">
@@ -950,14 +965,20 @@ export function FacultyAssessmentsManager({
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
                 <p className="text-xs text-muted-foreground">
-                  {activeFolders.length} folder
-                  {activeFolders.length !== 1 ? "s" : ""} &bull;{" "}
-                  {activeAssessments.length} assessment
-                  {activeAssessments.length !== 1 ? "s" : ""}
+                  {loading && !hasLoaded
+                    ? "Loading folders..."
+                    : `${activeFolders.length} folder${activeFolders.length !== 1 ? "s" : ""} • ${activeAssessments.length} assessment${activeAssessments.length !== 1 ? "s" : ""}`}
                 </p>
               </div>
 
-              {activeFolders.length === 0 ? (
+              {loading && !hasLoaded ? (
+                <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
+                  <Loader2 className="h-6 w-6 animate-spin text-muted-foreground mb-2" />
+                  <p className="text-sm text-muted-foreground">
+                    Loading {isExternal ? "external" : "coding"} assessments...
+                  </p>
+                </div>
+              ) : activeFolders.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
                   {isExternal ? (
                     <Globe className="h-8 w-8 text-muted-foreground/60 mb-2" />

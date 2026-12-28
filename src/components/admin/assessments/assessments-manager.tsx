@@ -275,13 +275,23 @@ export function AssessmentsManager({
   folderId,
   initialCategory = "lab_assessment",
   initialFolder = null,
+  initialLabs,
+  initialCodingFolders,
+  initialExternalFolders,
 }: {
   isAdmin?: boolean;
   folderId?: string;
   initialCategory?: AssessmentCategory;
   initialFolder?: AssessmentFolderMeta | null;
+  initialLabs?: any[];
+  initialCodingFolders?: any[];
+  initialExternalFolders?: any[];
 }) {
   const router = useRouter();
+  const hasInitialFolders =
+    initialLabs !== undefined &&
+    initialCodingFolders !== undefined &&
+    initialExternalFolders !== undefined;
   const [selectedCategory, setSelectedCategory] =
     useState<AssessmentCategory>(initialCategory);
   const [selectedLab, setSelectedLab] = useState<any | null>(
@@ -290,7 +300,8 @@ export function AssessmentsManager({
   const [summary, setSummary] = useState<SummaryData | null>(null);
   const [assessments, setAssessments] = useState<AssessmentItem[]>([]);
   const [loadingSummary, setLoadingSummary] = useState(true);
-  const [loadingLookups, setLoadingLookups] = useState(true);
+  const [loadingFolders, setLoadingFolders] = useState(!hasInitialFolders);
+  const [hasLoadedFolders, setHasLoadedFolders] = useState(hasInitialFolders);
   const [loadingList, setLoadingList] = useState(Boolean(folderId));
   const [labSearchQuery, setLabSearchQuery] = useState("");
 
@@ -299,11 +310,11 @@ export function AssessmentsManager({
     initialCategory !== "lab_assessment" ? initialFolder : null,
   );
   const [availableCodingFolders, setAvailableCodingFolders] = useState<any[]>(
-    [],
+    initialCodingFolders ?? [],
   );
   const [availableExternalFolders, setAvailableExternalFolders] = useState<
     any[]
-  >([]);
+  >(initialExternalFolders ?? []);
   const [customFolderSearchQuery, setCustomFolderSearchQuery] = useState("");
   const [createCustomFolderOpen, setCreateCustomFolderOpen] = useState(false);
   const [editingCustomFolder, setEditingCustomFolder] = useState<any | null>(
@@ -327,7 +338,7 @@ export function AssessmentsManager({
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
 
   // Lookups
-  const [availableLabs, setAvailableLabs] = useState<any[]>([]);
+  const [availableLabs, setAvailableLabs] = useState<any[]>(initialLabs ?? []);
   const [availableCollections, setAvailableCollections] = useState<any[]>([]);
   const [availableGroups, setAvailableGroups] = useState<any[]>([]);
   const [availableFaculty, setAvailableFaculty] = useState<any[]>([]);
@@ -339,7 +350,10 @@ export function AssessmentsManager({
 
   useEffect(() => {
     loadSummary();
-    loadLookups();
+    if (!hasInitialFolders) {
+      loadFolders();
+    }
+    loadDialogLookups();
   }, []);
 
   useEffect(() => {
@@ -374,33 +388,18 @@ export function AssessmentsManager({
     }
   }
 
-  async function loadLookups() {
+  async function loadFolders() {
     try {
-      setLoadingLookups(true);
-      const [
-        labs,
-        collections,
-        groups,
-        faculty,
-        students,
-        codingFolders,
-        externalFolders,
-      ] = await Promise.all([
+      setLoadingFolders(true);
+      const [labs, codingFolders, externalFolders] = await Promise.all([
         getAvailableLabs(),
-        getAvailableCollections(),
-        getAvailableGroups(),
-        getAvailableFaculty(),
-        getAvailableStudents(),
         getCodingFolders(),
         getExternalFolders(),
       ]);
       setAvailableLabs(labs);
-      setAvailableCollections(collections);
-      setAvailableGroups(groups);
-      setAvailableFaculty(faculty);
-      setAvailableStudents(students);
       setAvailableCodingFolders(codingFolders);
       setAvailableExternalFolders(externalFolders);
+      setHasLoadedFolders(true);
 
       if (folderId) {
         if (initialCategory === "coding_assessment") {
@@ -416,8 +415,26 @@ export function AssessmentsManager({
       }
     } catch (err) {
       console.error(err);
+      toast.error("Failed to load assessment folders");
     } finally {
-      setLoadingLookups(false);
+      setLoadingFolders(false);
+    }
+  }
+
+  async function loadDialogLookups() {
+    try {
+      const [collections, groups, faculty, students] = await Promise.all([
+        getAvailableCollections(),
+        getAvailableGroups(),
+        getAvailableFaculty(),
+        getAvailableStudents(),
+      ]);
+      setAvailableCollections(collections);
+      setAvailableGroups(groups);
+      setAvailableFaculty(faculty);
+      setAvailableStudents(students);
+    } catch (err) {
+      console.error(err);
     }
   }
 
@@ -455,7 +472,7 @@ export function AssessmentsManager({
           loadAssessmentsList("lab_assessment", selectedLab.id);
         }
         loadSummary();
-        loadLookups();
+        loadFolders();
       } else {
         toast.error(res.error || "Failed to delete assessment");
       }
@@ -533,7 +550,7 @@ export function AssessmentsManager({
             `/admin/assessments${CUSTOM_FOLDER_META[selectedCategory].queryString}`,
           );
         }
-        loadLookups();
+        loadFolders();
         loadSummary();
       } else {
         toast.error(res.error || "Failed to delete folder");
@@ -823,7 +840,7 @@ export function AssessmentsManager({
             <FlaskConical className="h-3.5 w-3.5 text-violet-500" />
             Lab Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400 font-normal">
-              {loadingLookups ? "-" : availableLabs.length}
+              {loadingFolders && !hasLoadedFolders ? "-" : availableLabs.length}
             </span>
           </button>
 
@@ -847,7 +864,9 @@ export function AssessmentsManager({
             <Code2 className="h-3.5 w-3.5 text-cyan-500" />
             Coding Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 font-normal">
-              {loadingLookups ? "-" : availableCodingFolders.length}
+              {loadingFolders && !hasLoadedFolders
+                ? "-"
+                : availableCodingFolders.length}
             </span>
           </button>
 
@@ -873,7 +892,9 @@ export function AssessmentsManager({
             <Globe className="h-3.5 w-3.5 text-amber-500" />
             External Assessments
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 font-normal">
-              {loadingLookups ? "-" : availableExternalFolders.length}
+              {loadingFolders && !hasLoadedFolders
+                ? "-"
+                : availableExternalFolders.length}
             </span>
           </button>
         </div>
@@ -943,7 +964,8 @@ export function AssessmentsManager({
             variant="outline"
             size="sm"
             onClick={() => {
-              loadLookups();
+              loadFolders();
+              loadDialogLookups();
               loadSummary();
               if (
                 selectedCategory !== "lab_assessment" &&
@@ -957,9 +979,12 @@ export function AssessmentsManager({
                 loadAssessmentsList("lab_assessment", selectedLab.id);
               }
             }}
+            disabled={loadingFolders}
             className="gap-1.5 h-8 text-xs"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loadingFolders ? "animate-spin" : ""}`}
+            />
             Refresh
           </Button>
         </div>
@@ -970,8 +995,9 @@ export function AssessmentsManager({
         <div className="flex flex-col gap-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">
-              {filteredLabs.length} lab subject
-              {filteredLabs.length !== 1 ? "s" : ""}
+              {loadingFolders && !hasLoadedFolders
+                ? "Loading lab subjects..."
+                : `${filteredLabs.length} lab subject${filteredLabs.length !== 1 ? "s" : ""}`}
             </p>
 
             {availableLabs.length > 3 && (
@@ -987,7 +1013,14 @@ export function AssessmentsManager({
             )}
           </div>
 
-          {filteredLabs.length === 0 ? (
+          {loadingFolders && !hasLoadedFolders ? (
+            <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground mb-2" />
+              <p className="text-sm text-muted-foreground">
+                Loading lab subject folders...
+              </p>
+            </div>
+          ) : filteredLabs.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
               <Folder className="h-8 w-8 text-muted-foreground/60 mb-2" />
               <p className="text-sm font-medium text-foreground">
@@ -1078,8 +1111,9 @@ export function AssessmentsManager({
           <div className="flex flex-col gap-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs text-muted-foreground">
-                {filteredCustomFolders.length} folder
-                {filteredCustomFolders.length !== 1 ? "s" : ""}
+                {loadingFolders && !hasLoadedFolders
+                  ? "Loading folders..."
+                  : `${filteredCustomFolders.length} folder${filteredCustomFolders.length !== 1 ? "s" : ""}`}
               </p>
 
               {activeCustomFolders.length > 2 && (
@@ -1095,7 +1129,14 @@ export function AssessmentsManager({
               )}
             </div>
 
-            {filteredCustomFolders.length === 0 ? (
+            {loadingFolders && !hasLoadedFolders ? (
+              <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
+                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground mb-2" />
+                <p className="text-sm text-muted-foreground">
+                  Loading {activeCustomMeta.shortLabel.toLowerCase()} folders...
+                </p>
+              </div>
+            ) : filteredCustomFolders.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-lg border border-dashed bg-muted/20">
                 {selectedCategory === "external_assessment" ? (
                   <Globe className="h-8 w-8 text-muted-foreground/60 mb-2" />
@@ -1341,7 +1382,7 @@ export function AssessmentsManager({
             loadAssessmentsList("lab_assessment", selectedLab.id);
           }
           loadSummary();
-          loadLookups();
+          loadFolders();
         }}
       />
 
@@ -1387,7 +1428,7 @@ export function AssessmentsManager({
           }}
           initial={editingCustomFolder}
           onSaved={() => {
-            loadLookups();
+            loadFolders();
             loadSummary();
           }}
         />
