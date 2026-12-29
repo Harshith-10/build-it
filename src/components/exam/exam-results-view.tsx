@@ -131,6 +131,9 @@ export async function ExamResultsView({
           totalTestCases: s.totalTestCases ?? null,
           verdict: s.verdict ?? null,
         })),
+        {
+          isExternalAssessment: exam.assessmentType === "external_assessment",
+        },
       )
     : [];
 

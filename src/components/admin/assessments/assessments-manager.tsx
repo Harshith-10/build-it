@@ -128,7 +128,7 @@ import {
   validateCodingAssessmentParts,
 } from "@/lib/coding-parts";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
-import { exportExamCdcReportPDF } from "@/lib/export-exam-cdc-pdf";
+import { exportExternalAssessmentReportPDF } from "@/lib/export-exam-cdc-pdf";
 import {
   CodingPartsBuilder,
   createDefaultCodingPart,
@@ -476,7 +476,7 @@ export function AssessmentsManager({
         });
         return;
       }
-      await exportExamCdcReportPDF(res.data);
+      await exportExternalAssessmentReportPDF(res.data);
       toast.success("Report PDF downloaded!", { id: toastId });
     } catch (err) {
       toast.error(
@@ -2406,6 +2406,7 @@ function AssessmentFormDialog({
                   availableCollections={availableCollections}
                   locked={partsLocked}
                   lockReason={partsLockReason}
+                  isExternal={isExternal}
                 />
               )
             ) : (

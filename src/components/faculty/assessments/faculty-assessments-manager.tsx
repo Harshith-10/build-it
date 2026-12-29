@@ -76,7 +76,7 @@ import {
 import type { AssessmentCategory } from "@/lib/assessments";
 import { getMultiPartStrategyParts } from "@/lib/coding-parts";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
-import { exportExamCdcReportPDF } from "@/lib/export-exam-cdc-pdf";
+import { exportExternalAssessmentReportPDF } from "@/lib/export-exam-cdc-pdf";
 
 type FacultyAssessmentItem = Awaited<
   ReturnType<typeof getFacultyAssessments>
@@ -261,7 +261,7 @@ export function FacultyAssessmentsManager({
         });
         return;
       }
-      await exportExamCdcReportPDF(res.data);
+      await exportExternalAssessmentReportPDF(res.data);
       toast.success("Report PDF downloaded!", { id: toastId });
     } catch (err) {
       toast.error(

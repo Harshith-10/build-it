@@ -100,7 +100,7 @@ export function ExamCardAction({
         >
           {attendanceBlockedReason === "not_posted"
             ? "Waiting for Faculty Attendance"
-            : "Attendance Lockout (Absent)"}
+            : "Attendance not marked, wait for faculty to post"}
         </Button>
       );
     }
@@ -142,7 +142,7 @@ export function ExamCardAction({
         >
           {attendanceBlockedReason === "not_posted"
             ? "Waiting for Faculty Attendance"
-            : "Attendance Lockout (Absent)"}
+            : "Attendance not marked, wait for faculty to post"}
         </Button>
       );
     }

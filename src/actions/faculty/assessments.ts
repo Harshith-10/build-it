@@ -484,7 +484,10 @@ export async function getAssessmentSubmissions(params: {
     score: a.score,
     partScores:
       Array.isArray(a.assignedParts) && a.assignedParts.length > 0
-        ? calculateMultiPartScoreBreakdown(a.assignedParts, a.submissions)
+        ? calculateMultiPartScoreBreakdown(a.assignedParts, a.submissions, {
+            isExternalAssessment:
+              assessmentMeta.assessmentType === "external_assessment",
+          })
         : [],
     startedAt: a.startedAt,
     completedAt: a.completedAt,

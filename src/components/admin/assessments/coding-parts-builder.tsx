@@ -28,6 +28,7 @@ import {
   computeExamTotalMarksFromParts,
   computePartQuestionCount,
   computePartTotalMarks,
+  isExternalBestOfOnePart,
   roundMarks,
   validateDifficultyMarksConstraint,
 } from "@/lib/coding-parts";
@@ -51,6 +52,7 @@ interface CodingPartsBuilderProps {
   availableCollections: CollectionItem[];
   locked?: boolean;
   lockReason?: string | null;
+  isExternal?: boolean;
 }
 
 function getNextPartNumber(parts: CodingAssessmentPart[]): number {
@@ -115,6 +117,7 @@ export function CodingPartsBuilder({
   availableCollections,
   locked = false,
   lockReason,
+  isExternal = false,
 }: CodingPartsBuilderProps) {
   const [questionsById, setQuestionsById] = useState<
     Record<string, CollectionQuestionItem>
@@ -242,6 +245,7 @@ export function CodingPartsBuilder({
               key={part.id}
               index={index}
               part={part}
+              isExternal={isExternal}
               canRemove={parts.length > 1 && !locked}
               locked={locked}
               availableCollections={availableCollections}
@@ -272,6 +276,7 @@ export function CodingPartsBuilder({
           {parts.map((p, idx) => {
             const pMarks = computePartTotalMarks(p);
             const pQuestions = computePartQuestionCount(p);
+            const isBestOfOne = isExternalBestOfOnePart(p, idx, isExternal);
             return (
               <Badge
                 key={p.id}
@@ -282,7 +287,8 @@ export function CodingPartsBuilder({
                   {p.title.trim() || `Part ${idx + 1}`}:
                 </span>
                 <span>
-                  {pQuestions} {pQuestions === 1 ? "Q" : "Qs"} &bull; {pMarks}{" "}
+                  {pQuestions} {pQuestions === 1 ? "Q" : "Qs"}
+                  {isBestOfOne ? " (Best of 1)" : ""} &bull; {pMarks}{" "}
                   {pMarks === 1 ? "Mark" : "Marks"}
                 </span>
               </Badge>
@@ -297,6 +303,7 @@ export function CodingPartsBuilder({
 function PartCard({
   index,
   part,
+  isExternal,
   canRemove,
   locked,
   availableCollections,
@@ -308,6 +315,7 @@ function PartCard({
 }: {
   index: number;
   part: CodingAssessmentPart;
+  isExternal: boolean;
   canRemove: boolean;
   locked: boolean;
   availableCollections: CollectionItem[];
@@ -368,10 +376,13 @@ function PartCard({
 
   const partTotalMarks = computePartTotalMarks(part);
   const partQuestionCount = computePartQuestionCount(part);
+  const isBestOfOne = isExternalBestOfOnePart(part, index, isExternal);
 
   const perQuestionMarks =
     part.strategyType !== "difficulty_mix" && partQuestionCount > 0
-      ? roundMarks(partTotalMarks / partQuestionCount)
+      ? isBestOfOne
+        ? roundMarks(partTotalMarks)
+        : roundMarks(partTotalMarks / partQuestionCount)
       : 0;
 
   const difficultyConstraintError =
@@ -518,7 +529,9 @@ function PartCard({
             {part.strategyType !== "difficulty_mix" &&
               partQuestionCount > 0 && (
                 <span className="text-[11px] text-muted-foreground">
-                  {perQuestionMarks} / question
+                  {isBestOfOne
+                    ? `Best of ${partQuestionCount} • ${perQuestionMarks} / question`
+                    : `${perQuestionMarks} / question`}
                 </span>
               )}
           </div>
