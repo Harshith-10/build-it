@@ -19,7 +19,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { McqStrategyConfig, McqStrategyType } from "@/db/schema/mcq";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
 import { formatMcqShuffleMode } from "@/lib/mcq";
 
@@ -30,8 +29,6 @@ export type McqExamRow = {
   startTime: Date | string;
   endTime: Date | string;
   durationMinutes: number;
-  strategyType?: McqStrategyType;
-  strategyConfig?: McqStrategyConfig | null;
   questionCount: number;
   marksPerQuestion: number;
   totalMarks: number;
@@ -109,22 +106,16 @@ export const createMcqColumns = (
   {
     id: "questionsMarks",
     header: "Questions & Marks",
-    cell: ({ row }) => {
-      const isDiffMix = row.original.strategyType === "difficulty_mix";
-      const cfg = row.original.strategyConfig;
-      return (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant="outline">
-            {isDiffMix && cfg
-              ? `Difficulty Mix (${cfg.easy ?? 0}E/${cfg.medium ?? 0}M/${cfg.hard ?? 0}H · ${row.original.totalMarks} Marks)`
-              : `Random ${row.original.questionCount} (${row.original.totalMarks} Marks)`}
-          </Badge>
-          <Badge variant="secondary" className="text-[11px] font-normal">
-            {formatMcqShuffleMode(row.original.shuffleMode)}
-          </Badge>
-        </div>
-      );
-    },
+    cell: ({ row }) => (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge variant="outline">
+          Random {row.original.questionCount} ({row.original.totalMarks} Marks)
+        </Badge>
+        <Badge variant="secondary" className="text-[11px] font-normal">
+          {formatMcqShuffleMode(row.original.shuffleMode)}
+        </Badge>
+      </div>
+    ),
     enableSorting: false,
   },
   {

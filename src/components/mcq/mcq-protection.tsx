@@ -13,12 +13,8 @@ import {
 import { useMcqSecurity } from "@/hooks/use-mcq-security";
 
 export function McqProtection({ attemptId }: { attemptId: string }) {
-  const { violationState, violationType, requestFullscreen } = useMcqSecurity({
-    attemptId,
-  });
-  const isBlocking =
-    violationState === "severe_blocking" &&
-    violationType !== "extension_disabled";
+  const { violationState, requestFullscreen } = useMcqSecurity({ attemptId });
+  const isBlocking = violationState === "severe_blocking";
 
   return (
     <AlertDialog open={isBlocking}>

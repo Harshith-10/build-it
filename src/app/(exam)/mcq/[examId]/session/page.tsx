@@ -9,13 +9,9 @@ import {
 import { db } from "@/db";
 import { mcqAttemptAnswers, mcqAttempts, mcqQuestions } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
-import {
-  buildMcqTimingSnapshot,
-  normalizeMcqSelectedOptions,
-  stripMcqMultiSelectHint,
-} from "@/lib/mcq";
+import { buildMcqTimingSnapshot, normalizeMcqSelectedOptions } from "@/lib/mcq";
 
-const DISPLAY_LABELS = ["A", "B", "C", "D", "E", "F"] as const;
+const DISPLAY_LABELS = ["A", "B", "C", "D"] as const;
 
 export default async function McqSessionPage({
   params,
@@ -44,7 +40,6 @@ export default async function McqSessionPage({
           timePerQuestionMinutes: true,
           marksPerQuestion: true,
           endTime: true,
-          requireShieldIt: true,
         },
       },
     },
@@ -74,8 +69,6 @@ export default async function McqSessionPage({
         optionB: true,
         optionC: true,
         optionD: true,
-        optionE: true,
-        optionF: true,
         questionType: true,
       },
     }),
@@ -98,20 +91,12 @@ export default async function McqSessionPage({
         B: q.optionB,
         C: q.optionC,
         D: q.optionD,
-        E: q.optionE ?? "",
-        F: q.optionF ?? "",
       };
-      const visibleOptionKeys = slot.optionOrder.filter(
-        (canonicalKey) => optionTexts[canonicalKey].trim().length > 0,
-      );
-      const isMulti = q.questionType === "multi";
       return {
         questionId: q.id,
-        questionText: isMulti
-          ? stripMcqMultiSelectHint(q.questionText)
-          : q.questionText,
-        questionType: isMulti ? "multi" : "single",
-        options: visibleOptionKeys.map((canonicalKey, idx) => ({
+        questionText: q.questionText,
+        questionType: q.questionType === "multi" ? "multi" : "single",
+        options: slot.optionOrder.map((canonicalKey, idx) => ({
           canonicalKey,
           displayLabel: DISPLAY_LABELS[idx] ?? canonicalKey,
           text: optionTexts[canonicalKey],
@@ -152,7 +137,6 @@ export default async function McqSessionPage({
       }}
       timingSnapshot={timingSnapshot}
       questions={sessionQuestions}
-      requireShieldIt={attempt.exam.requireShieldIt ?? true}
     />
   );
 }
