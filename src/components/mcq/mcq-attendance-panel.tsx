@@ -197,12 +197,10 @@ export function McqAttendancePanel({
 
   const handleConfirmPost = () => {
     startPosting(async () => {
-      const filterGroup =
-        selectedGroupId === "all" ? undefined : selectedGroupId;
       const saveRes = await saveMcqAttendance({
         examId,
         presentStudentIds: presentIds,
-        filterGroupId: filterGroup,
+        filterGroupId: selectedGroupId === "all" ? undefined : selectedGroupId,
         allStudentIds: students.map((s) => s.id),
       });
       if (!saveRes.success) {
@@ -212,14 +210,12 @@ export function McqAttendancePanel({
         return;
       }
 
-      const postRes = await postMcqAttendance(examId, filterGroup);
+      const postRes = await postMcqAttendance(examId);
       if (postRes.success) {
         setPosted(true);
         setHasSavedSectionAttendance(true);
         toast.success(
-          selectedSection
-            ? `Attendance posted for ${selectedSection.name}! Absent students in this section are now locked out.`
-            : "Attendance posted for all assigned sections! Absent students are now locked out.",
+          "Attendance posted! Absent students are now locked out of this MCQ exam.",
         );
       } else {
         toast.error(postRes.error || "Failed to post attendance");
@@ -417,16 +413,13 @@ export function McqAttendancePanel({
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
               <AlertTriangle className="h-5 w-5 text-amber-500" />
-              {selectedSection
-                ? `Post MCQ Attendance for ${selectedSection.name}?`
-                : "Post MCQ Attendance for Assigned Sections?"}
+              Post MCQ Attendance?
             </AlertDialogTitle>
             <AlertDialogDescription>
               Posting attendance will immediately lock out any student marked{" "}
-              <strong>Absent</strong> ({totalCount - presentCount} student(s) in{" "}
-              {selectedSection ? selectedSection.name : "the selected sections"}
-              ) from starting or continuing this MCQ exam. Other sections will
-              not be affected.
+              <strong>Absent</strong> ({totalCount - presentCount} student(s) in
+              the current view) from starting or continuing this MCQ exam. You
+              can still update attendance later if someone arrives late.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
