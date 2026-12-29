@@ -4,13 +4,15 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { recordMcqMalpractice } from "@/actions/student/mcq";
+import { stopShieldItLockdown } from "@/lib/shieldit/shieldit-client";
 
 export type McqViolationType =
   | "attempted_copy_paste"
   | "tab_switch"
   | "window_blur"
   | "exited_fullscreen"
-  | "right_click";
+  | "right_click"
+  | "extension_disabled";
 
 const DEBOUNCE_MS = 1000;
 
@@ -24,9 +26,11 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
     null,
   );
   const lastViolationTime = useRef(0);
+  const isSubmittingRef = useRef(false);
 
   const reportViolation = useCallback(
     async (type: McqViolationType, isSevere: boolean, details?: string) => {
+      if (isSubmittingRef.current) return;
       const now = Date.now();
       if (now - lastViolationTime.current < DEBOUNCE_MS) return;
       lastViolationTime.current = now;
@@ -55,7 +59,8 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
           details,
           isSevere,
         });
-        if (res.terminated && res.redirectPath) {
+        if (res.terminated && res.redirectPath && !isSubmittingRef.current) {
+          await stopShieldItLockdown().catch(() => {});
           toast.error("MALPRACTICE LIMIT EXCEEDED", {
             description: "Exam terminated. Score set to 0.",
             duration: 5000,
@@ -125,6 +130,85 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
       }
     };
 
+    const handleSubmitting = () => {
+      isSubmittingRef.current = true;
+      setViolationState("idle");
+      setViolationType(null);
+    };
+
+    const handleShieldItViolation = (
+      e: CustomEvent<{ type?: string; message?: string }>,
+    ) => {
+      const vType = e.detail?.type;
+      if (vType === "EXTENSION_DISABLED") {
+        reportViolation(
+          "extension_disabled",
+          true,
+          e.detail?.message ||
+            "ShieldIt Proctor extension was disabled or turned off.",
+        );
+        return;
+      }
+      if (
+        vType === "TAB_SWITCH" ||
+        vType === "WINDOW_BLUR" ||
+        vType === "BLOCKED_KEY_PRESS" ||
+        vType === "UNAUTHORIZED_EXTENSION_ENABLED"
+      ) {
+        reportViolation(
+          vType === "WINDOW_BLUR" ? "window_blur" : "tab_switch",
+          true,
+          e.detail?.message ||
+            "Focus lost or navigation away detected by ShieldIt",
+        );
+      }
+    };
+
+    const handleShieldItMessage = (event: MessageEvent) => {
+      if (!event.data || event.data.target !== "SHIELDIT_WEB_APP") {
+        return;
+      }
+
+      if (
+        event.data.error === "EXTENSION_DISABLED" ||
+        event.data.installed === false
+      ) {
+        reportViolation(
+          "extension_disabled",
+          true,
+          "ShieldIt Proctor extension was disabled or turned off.",
+        );
+        return;
+      }
+
+      if (event.data.type === "SHIELDIT_VIOLATION") {
+        const v = event.data.violation;
+        const vType = v?.type;
+        if (vType === "EXTENSION_DISABLED") {
+          reportViolation(
+            "extension_disabled",
+            true,
+            v?.message ||
+              "ShieldIt Proctor extension was disabled or turned off.",
+          );
+          return;
+        }
+        if (
+          vType === "TAB_SWITCH" ||
+          vType === "WINDOW_BLUR" ||
+          vType === "BLOCKED_KEY_PRESS" ||
+          vType === "UNAUTHORIZED_EXTENSION_ENABLED"
+        ) {
+          reportViolation(
+            vType === "WINDOW_BLUR" ? "window_blur" : "tab_switch",
+            true,
+            v?.message ||
+              "Focus lost or navigation away detected by ShieldIt",
+          );
+        }
+      }
+    };
+
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("blur", handleBlur);
     document.addEventListener("fullscreenchange", handleFullscreenChange);
@@ -133,6 +217,12 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
     document.addEventListener("paste", handleCopyPaste);
     document.addEventListener("cut", handleCopyPaste);
     document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("mcq-submitting", handleSubmitting);
+    window.addEventListener("message", handleShieldItMessage);
+    window.addEventListener(
+      "shieldit:violation" as unknown as keyof WindowEventMap,
+      handleShieldItViolation as EventListener,
+    );
 
     return () => {
       document.removeEventListener("visibilitychange", handleVisibility);
@@ -143,6 +233,12 @@ export function useMcqSecurity({ attemptId }: { attemptId: string }) {
       document.removeEventListener("paste", handleCopyPaste);
       document.removeEventListener("cut", handleCopyPaste);
       document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("mcq-submitting", handleSubmitting);
+      window.removeEventListener("message", handleShieldItMessage);
+      window.removeEventListener(
+        "shieldit:violation" as unknown as keyof WindowEventMap,
+        handleShieldItViolation as EventListener,
+      );
     };
   }, [reportViolation]);
 

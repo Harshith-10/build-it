@@ -122,26 +122,37 @@ function run() {
   );
   assert.equal(getLatestEffectiveEndTime(null, [null]), null);
 
-  // 5. MCQ expiration caps against windowEndTime
+  // 5. MCQ expiration honors full duration from login window and caps at windowEndTime + duration
   const earlyWindowEnd = new Date(base + 20 * min);
+  const lateStart = new Date(base + 19 * min);
   assert.equal(
     getExpiredMcqAttemptCompletedAt({
-      startedAt: new Date(base),
+      startedAt: lateStart,
       durationMinutes: 60,
       windowEndTime: earlyWindowEnd,
       now: new Date(earlyWindowEnd.getTime() + EXAM_SUBMISSION_GRACE_MS),
     }),
     null,
   );
-  const mcqCappedByWindow = getExpiredMcqAttemptCompletedAt({
-    startedAt: new Date(base),
+  const mcqLateJoinerExpired = getExpiredMcqAttemptCompletedAt({
+    startedAt: lateStart,
     durationMinutes: 60,
     windowEndTime: earlyWindowEnd,
-    now: new Date(earlyWindowEnd.getTime() + EXAM_SUBMISSION_GRACE_MS + 10_000),
+    now: new Date(lateStart.getTime() + 60 * min + EXAM_SUBMISSION_GRACE_MS + 10_000),
   });
   assert.equal(
-    mcqCappedByWindow?.getTime(),
-    earlyWindowEnd.getTime() + EXAM_SUBMISSION_GRACE_MS,
+    mcqLateJoinerExpired?.getTime(),
+    lateStart.getTime() + 60 * min + EXAM_SUBMISSION_GRACE_MS,
+  );
+  const mcqCappedByWindowPlusDuration = getExpiredMcqAttemptCompletedAt({
+    startedAt: new Date(base + 40 * min),
+    durationMinutes: 60,
+    windowEndTime: earlyWindowEnd,
+    now: new Date(earlyWindowEnd.getTime() + 60 * min + EXAM_SUBMISSION_GRACE_MS + 10_000),
+  });
+  assert.equal(
+    mcqCappedByWindowPlusDuration?.getTime(),
+    earlyWindowEnd.getTime() + 60 * min + EXAM_SUBMISSION_GRACE_MS,
   );
   const mcqCappedByDuration = getExpiredMcqAttemptCompletedAt({
     startedAt: new Date(base),

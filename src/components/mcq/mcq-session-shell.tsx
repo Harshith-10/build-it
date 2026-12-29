@@ -1,18 +1,22 @@
 "use client";
 
 import {
+  AlertTriangle,
   Bookmark,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Loader2,
   LogOut,
+  RotateCw,
+  ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { resolveAutoSubmitRetry } from "@/lib/exam";
 import { toast } from "sonner";
 import {
   checkMcqAttendanceStatus,
@@ -35,7 +39,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { McqOptionKey, McqQuestionType } from "@/db/schema/mcq";
 import type { ExamTimingSnapshot } from "@/lib/exam";
+import { resolveAutoSubmitRetry } from "@/lib/exam";
 import { sortMcqOptions } from "@/lib/mcq";
+import {
+  stopShieldItLockdown,
+  useShieldIt,
+} from "@/lib/shieldit/shieldit-client";
 import { cn } from "@/lib/utils";
 import { McqMarkdown } from "./mcq-markdown";
 
@@ -64,6 +73,7 @@ interface McqSessionShellProps {
   };
   timingSnapshot: ExamTimingSnapshot;
   questions: McqSessionQuestion[];
+  requireShieldIt?: boolean;
 }
 
 function formatCountdown(ms: number): string {
@@ -93,8 +103,107 @@ export function McqSessionShell({
   user,
   timingSnapshot,
   questions,
+  requireShieldIt = true,
 }: McqSessionShellProps) {
   const router = useRouter();
+  const isMasterEnabled = process.env.NEXT_PUBLIC_ENABLE_SHIELDIT !== "false";
+  const isShieldItRequired = isMasterEnabled && requireShieldIt;
+
+  const {
+    violations,
+    isInstalled,
+    isLockdownActive,
+    startLockdown,
+    checkStatus,
+  } = useShieldIt(examId);
+
+  const [isCheckingExtension, setIsCheckingExtension] = useState(false);
+  const [copiedExtensionsUrl, setCopiedExtensionsUrl] = useState(false);
+
+  const handleManualRecheck = async () => {
+    setIsCheckingExtension(true);
+    try {
+      const status = await checkStatus();
+      if (status.installed) {
+        toast.success("ShieldIt detected! Resuming examination...");
+      } else {
+        toast.error("ShieldIt is still not detected", {
+          description:
+            "Please ensure the toggle is ON in chrome://extensions and try again.",
+        });
+      }
+    } catch {
+      toast.error(
+        "Extension check timed out. Please verify ShieldIt is turned ON.",
+      );
+    } finally {
+      setIsCheckingExtension(false);
+    }
+  };
+
+  const handleCopyExtensionsUrl = async () => {
+    const textToCopy = "chrome://extensions";
+    let copied = false;
+
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      window.isSecureContext
+    ) {
+      try {
+        await navigator.clipboard.writeText(textToCopy);
+        copied = true;
+      } catch {}
+    }
+
+    if (!copied && typeof document !== "undefined") {
+      try {
+        const textArea = document.createElement("textarea");
+        textArea.value = textToCopy;
+        textArea.style.position = "fixed";
+        textArea.style.left = "-9999px";
+        textArea.style.top = "-9999px";
+        textArea.setAttribute("readonly", "");
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(textArea);
+      } catch {}
+    }
+
+    if (copied) {
+      setCopiedExtensionsUrl(true);
+      toast.success("Copied 'chrome://extensions' to clipboard!", {
+        description:
+          "Open a new tab (Ctrl+T / Cmd+T), paste into address bar, and toggle ShieldIt ON.",
+      });
+      setTimeout(() => setCopiedExtensionsUrl(false), 3000);
+    } else {
+      toast.info(
+        "Please open chrome://extensions in a new tab to manage extensions.",
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (isShieldItRequired && isInstalled && !isLockdownActive) {
+      startLockdown(examId, false).catch(() => {});
+    }
+  }, [
+    isShieldItRequired,
+    isInstalled,
+    isLockdownActive,
+    examId,
+    startLockdown,
+  ]);
+
+  useEffect(() => {
+    if (violations.length > 0) {
+      const latest = violations[violations.length - 1];
+      toast.warning(`Security Notice: ${latest.message || latest.type}`);
+    }
+  }, [violations]);
   const perQuestionTotalSec =
     timePerQuestionMinutes && timePerQuestionMinutes > 0
       ? Math.max(1, Math.round(timePerQuestionMinutes * 60))
@@ -181,6 +290,26 @@ export function McqSessionShell({
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoSubmitAttemptsRef = useRef(0);
   const [showSubmitDialog, setShowSubmitDialog] = useState(false);
+  const reportedShieldItDisableRef = useRef(false);
+
+  useEffect(() => {
+    if (!isShieldItRequired || isFinishing) return;
+    if (isInstalled === true) {
+      reportedShieldItDisableRef.current = false;
+      return;
+    }
+    if (isInstalled === false && !reportedShieldItDisableRef.current) {
+      reportedShieldItDisableRef.current = true;
+      window.dispatchEvent(
+        new CustomEvent("shieldit:violation", {
+          detail: {
+            type: "EXTENSION_DISABLED",
+            message: "ShieldIt Proctor extension was disabled or turned off.",
+          },
+        }),
+      );
+    }
+  }, [isInstalled, isFinishing, isShieldItRequired]);
 
   useEffect(() => {
     return () => {
@@ -271,12 +400,16 @@ export function McqSessionShell({
 
         if (res.success && res.redirectPath) {
           if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("mcq-submitting"));
             try {
               window.sessionStorage.removeItem(timerStorageKey);
               window.sessionStorage.removeItem(indexStorageKey);
             } catch {
               // Ignore storage errors
             }
+          }
+          if (isShieldItRequired) {
+            await stopShieldItLockdown(examId).catch(() => {});
           }
           if (document.fullscreenElement) {
             await document.exitFullscreen().catch(() => {});
@@ -310,8 +443,10 @@ export function McqSessionShell({
     },
     [
       attemptId,
+      examId,
       indexStorageKey,
       isFinishing,
+      isShieldItRequired,
       router,
       scheduleAutoSubmitRetry,
       timerStorageKey,
@@ -335,6 +470,11 @@ export function McqSessionShell({
       : null;
   const isCurrentExpired =
     perQuestionTotalSec !== null && currentQuestionSeconds === 0;
+  const isInteractionLocked =
+    isCurrentExpired ||
+    hardDeadlineReached ||
+    isFinishing ||
+    (isShieldItRequired && isInstalled === false);
 
   useEffect(() => {
     if (perQuestionTotalSec === null || typeof window === "undefined") return;
@@ -438,6 +578,11 @@ export function McqSessionShell({
     (q) => (answers[q.questionId]?.length ?? 0) > 0,
   ).length;
   const markedCount = questions.filter((q) => markedMap[q.questionId]).length;
+  const activeMarkedCount = questions.filter((q) => {
+    if (!markedMap[q.questionId]) return false;
+    if (perQuestionTotalSec === null) return true;
+    return (questionSecondsMap[q.questionId] ?? perQuestionTotalSec) > 0;
+  }).length;
 
   const persistAnswer = async (
     questionId: string,
@@ -458,7 +603,7 @@ export function McqSessionShell({
   };
 
   const handleSelectOption = (canonicalKey: McqOptionKey | null) => {
-    if (isCurrentExpired) return;
+    if (isInteractionLocked) return;
     const qId = currentQuestion.questionId;
     const prevSelected = answers[qId] ?? [];
     let nextSelected: McqOptionKey[];
@@ -478,6 +623,7 @@ export function McqSessionShell({
   };
 
   const handleToggleMark = () => {
+    if (isInteractionLocked) return;
     const qId = currentQuestion.questionId;
     const nextMarked = !isMarked;
     setMarkedMap((prev) => ({ ...prev, [qId]: nextMarked }));
@@ -602,6 +748,7 @@ export function McqSessionShell({
                   isMarked &&
                     "bg-amber-500 hover:bg-amber-600 text-black border-transparent",
                 )}
+                disabled={isInteractionLocked}
                 onClick={handleToggleMark}
               >
                 <Bookmark className="h-3.5 w-3.5" />
@@ -622,11 +769,11 @@ export function McqSessionShell({
                   <button
                     key={opt.canonicalKey}
                     type="button"
-                    disabled={isCurrentExpired}
+                    disabled={isInteractionLocked}
                     onClick={() => handleSelectOption(opt.canonicalKey)}
                     className={cn(
                       "w-full text-left rounded-xl border p-3.5 sm:p-4 flex items-start gap-3.5 transition-all",
-                      isCurrentExpired
+                      isInteractionLocked
                         ? "opacity-60 cursor-not-allowed"
                         : "cursor-pointer",
                       isSelected
@@ -673,7 +820,7 @@ export function McqSessionShell({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={selectedOptions.length === 0 || isCurrentExpired}
+                disabled={selectedOptions.length === 0 || isInteractionLocked}
                 onClick={() => handleSelectOption(null)}
               >
                 Clear Response
@@ -697,6 +844,7 @@ export function McqSessionShell({
                 <Button
                   type="button"
                   size="sm"
+                  disabled={isFinishing}
                   onClick={() => setShowSubmitDialog(true)}
                 >
                   Review &amp; Submit
@@ -784,6 +932,13 @@ export function McqSessionShell({
               questions ({questions.length - answeredCount} unanswered). Once
               submitted, you cannot change your answers.
             </AlertDialogDescription>
+            {activeMarkedCount > 0 && (
+              <div className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300">
+                {activeMarkedCount === 1
+                  ? "1 question is marked for review later and still has time remaining."
+                  : `${activeMarkedCount} questions are marked for review later and still have time remaining.`}
+              </div>
+            )}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Continue Exam</AlertDialogCancel>
@@ -798,6 +953,75 @@ export function McqSessionShell({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {isShieldItRequired && isInstalled === false && (
+        <div className="fixed inset-0 z-[999999] flex flex-col items-center justify-center bg-background/95 backdrop-blur-md p-6 text-center animate-in fade-in duration-200">
+          <div className="flex h-20 w-20 items-center justify-center rounded-full bg-destructive/10 text-destructive mb-6 ring-8 ring-destructive/20 animate-pulse">
+            <ShieldAlert className="h-10 w-10" />
+          </div>
+          <h2 className="text-2xl font-bold tracking-tight text-destructive">
+            Security Violation: ShieldIt Proctor Disabled
+          </h2>
+          <p className="mt-2 max-w-md text-sm text-muted-foreground leading-relaxed">
+            The <strong>ShieldIt</strong> proctoring extension was turned off,
+            disabled, or removed from your browser during an active examination.
+          </p>
+          <div className="mt-6 rounded-lg border border-destructive/30 bg-destructive/5 p-4 max-w-lg text-left text-xs space-y-2">
+            <p className="font-semibold text-destructive flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4" /> Academic Integrity Notice
+            </p>
+            <p className="text-muted-foreground">
+              Turning off proctoring extensions mid-exam is recorded as an
+              academic integrity violation. The examination environment has been
+              frozen until ShieldIt is re-enabled.
+            </p>
+          </div>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <Button
+              variant="default"
+              disabled={isCheckingExtension}
+              className="bg-destructive hover:bg-destructive/90 text-white gap-2 shadow-sm font-medium"
+              onClick={handleManualRecheck}
+            >
+              <RotateCw
+                className={`h-4 w-4 ${isCheckingExtension ? "animate-spin" : ""}`}
+              />
+              {isCheckingExtension
+                ? "Checking Status..."
+                : "Re-check Extension Status"}
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              className="gap-2 border-destructive/30 hover:bg-destructive/10 text-foreground font-medium"
+              onClick={handleCopyExtensionsUrl}
+            >
+              {copiedExtensionsUrl ? (
+                <Check className="h-4 w-4 text-green-500" />
+              ) : (
+                <Copy className="h-4 w-4 text-muted-foreground" />
+              )}
+              {copiedExtensionsUrl
+                ? "Copied chrome://extensions"
+                : "Copy chrome://extensions"}
+            </Button>
+          </div>
+          <div className="mt-4 space-y-1.5 text-xs text-muted-foreground">
+            <p>
+              Open a new tab to{" "}
+              <code className="bg-muted px-1.5 py-0.5 rounded font-mono select-all">
+                chrome://extensions
+              </code>{" "}
+              and toggle <strong>ShieldIt</strong> back ON.
+            </p>
+            <p className="text-emerald-500 font-medium">
+              ⚡ Auto-resumes immediately once ShieldIt is enabled — no page
+              reload required.
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -85,7 +85,7 @@ export function StudentMcqCardAction({
     );
   }
 
-  if (attemptStatus === "in_progress" && status === "active") {
+  if (attemptStatus === "in_progress") {
     return (
       <Button className="w-full" asChild>
         <Link href={`/mcq/${examId}/onboarding`}>

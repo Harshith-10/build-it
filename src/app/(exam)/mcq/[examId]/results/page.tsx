@@ -3,10 +3,8 @@ import { AlertTriangle, ArrowLeft, Clock, Lock, Trophy } from "lucide-react";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { resolveStudentMcqWindow } from "@/actions/student/mcq";
 import { McqMarkdown } from "@/components/mcq/mcq-markdown";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -15,18 +13,21 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { LocalDateTimeText } from "@/components/ui/local-date-time-text";
+import { ReturnToDashboardButton } from "@/app/(exam)/exams/[examId]/results/return-to-dashboard-button";
 import { db } from "@/db";
 import { mcqAttempts, mcqQuestions } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
 import {
+  computeMcqAnswerReleaseTime,
   normalizeMcqSelectedOptions,
   resolveCorrectOptions,
   resolveQuestionType,
   scoreMcqQuestion,
+  stripMcqMultiSelectHint,
 } from "@/lib/mcq";
 import { cn } from "@/lib/utils";
 
-const DISPLAY_LABELS = ["A", "B", "C", "D"] as const;
+const DISPLAY_LABELS = ["A", "B", "C", "D", "E", "F"] as const;
 
 export default async function McqResultsPage({
   params,
@@ -48,7 +49,13 @@ export default async function McqResultsPage({
       eq(mcqAttempts.userId, session.user.id),
     ),
     with: {
-      exam: true,
+      exam: {
+        with: {
+          groups: {
+            columns: { endTime: true },
+          },
+        },
+      },
       answers: true,
     },
   });
@@ -61,10 +68,13 @@ export default async function McqResultsPage({
     redirect(`/mcq/${examId}/session`);
   }
 
-  const resolvedWindow = await resolveStudentMcqWindow(examId, session.user.id);
-  const effectiveEnd = resolvedWindow?.effectiveEnd ?? attempt.exam.endTime;
+  const answerReleaseTime = computeMcqAnswerReleaseTime({
+    examEndTime: attempt.exam.endTime,
+    groupEndTimes: attempt.exam.groups.map((g) => g.endTime),
+    durationMinutes: attempt.exam.durationMinutes,
+  });
   const now = new Date();
-  const isAnswerKeyUnlocked = now > effectiveEnd;
+  const isAnswerKeyUnlocked = now > answerReleaseTime;
 
   const totalQuestions = attempt.assignedQuestions.length;
   const totalMarks = Number(
@@ -144,7 +154,7 @@ export default async function McqResultsPage({
                 <Lock className="h-3 w-3" />
                 Answer Key Unlocks After{" "}
                 <LocalDateTimeText
-                  value={effectiveEnd}
+                  value={answerReleaseTime}
                   options={{
                     month: "short",
                     day: "numeric",
@@ -213,9 +223,9 @@ export default async function McqResultsPage({
               </CardTitle>
               <CardDescription>
                 Your score has been recorded. Correct answers will be visible
-                here automatically once the exam ends at{" "}
+                here automatically after{" "}
                 <LocalDateTimeText
-                  value={effectiveEnd}
+                  value={answerReleaseTime}
                   options={{
                     month: "short",
                     day: "numeric",
@@ -254,7 +264,12 @@ export default async function McqResultsPage({
                 B: q.optionB,
                 C: q.optionC,
                 D: q.optionD,
+                E: q.optionE ?? "",
+                F: q.optionF ?? "",
               };
+              const visibleOptionKeys = slot.optionOrder.filter(
+                (canonicalKey) => optionTexts[canonicalKey].trim().length > 0,
+              );
 
               return (
                 <Card key={q.id}>
@@ -287,9 +302,15 @@ export default async function McqResultsPage({
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-3">
-                    <McqMarkdown content={q.questionText} />
+                    <McqMarkdown
+                      content={
+                        qType === "multi"
+                          ? stripMcqMultiSelectHint(q.questionText)
+                          : q.questionText
+                      }
+                    />
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                      {slot.optionOrder.map((canonicalKey, optIdx) => {
+                      {visibleOptionKeys.map((canonicalKey, optIdx) => {
                         const isThisCorrect =
                           correctOptions.includes(canonicalKey);
                         const isThisSelected =
@@ -343,9 +364,10 @@ export default async function McqResultsPage({
         )}
 
         <div className="flex justify-center pt-2">
-          <Link href="/mcq">
-            <Button variant="outline">Return to MCQ Examinations</Button>
-          </Link>
+          <ReturnToDashboardButton
+            href="/mcq"
+            label="Return to MCQ Examinations"
+          />
         </div>
       </div>
     </div>

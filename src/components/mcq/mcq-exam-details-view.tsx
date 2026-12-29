@@ -18,10 +18,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import type { McqStrategyConfig, McqStrategyType } from "@/db/schema/mcq";
 import { formatLocalDateTime, getLocalTimeZoneName } from "@/lib/date-time";
 import { formatMcqShuffleMode } from "@/lib/mcq";
 import { McqScheduleSectionDialog } from "./mcq-schedule-section-dialog";
-import { McqUploadQuestionBankDialog } from "./mcq-upload-question-bank-dialog";
 
 function formatDate(value: Date | string | null | undefined) {
   if (!value) return "-";
@@ -49,11 +49,14 @@ export function McqExamDetailsView({
     endTime: Date | string;
     durationMinutes: number;
     timePerQuestionMinutes?: number | null;
+    strategyType?: McqStrategyType;
+    strategyConfig?: McqStrategyConfig | null;
     questionCount: number;
     marksPerQuestion: number;
     totalMarks: number;
     poolSize: number;
     shuffleMode: string;
+    requireShieldIt?: boolean;
     attendancePosted: boolean;
     hasAttempts: boolean;
     canManage: boolean;
@@ -65,6 +68,9 @@ export function McqExamDetailsView({
       optionB: string;
       optionC: string;
       optionD: string;
+      optionE?: string | null;
+      optionF?: string | null;
+      difficulty?: string;
       questionType?: string;
       correctOption: string;
       correctOptions?: string[];
@@ -74,6 +80,25 @@ export function McqExamDetailsView({
       group: { id: string; name: string };
       startTime: Date | string | null;
       endTime: Date | string | null;
+      attendancePosted?: boolean;
+      hasAttempts?: boolean;
+      hasCustomQuestionBank?: boolean;
+      poolSize?: number;
+      questions?: Array<{
+        id: string;
+        questionOrder: number;
+        questionText: string;
+        optionA: string;
+        optionB: string;
+        optionC: string;
+        optionD: string;
+        optionE?: string | null;
+        optionF?: string | null;
+        difficulty?: string;
+        questionType?: string;
+        correctOption: string;
+        correctOptions?: string[];
+      }>;
       facultyList: Array<{ id: string; name: string | null; email: string }>;
     }>;
   };
@@ -84,6 +109,9 @@ export function McqExamDetailsView({
     groupName: g.group.name,
     startTime: g.startTime ?? exam.startTime,
     endTime: g.endTime ?? exam.endTime,
+    hasAttempts: g.hasAttempts ?? exam.hasAttempts,
+    hasCustomQuestionBank: g.hasCustomQuestionBank ?? false,
+    currentQuestions: g.questions ?? exam.questions,
   }));
 
   return (
@@ -111,20 +139,14 @@ export function McqExamDetailsView({
               </Button>
             </Link>
             {!exam.canManage && (
-              <>
-                <McqUploadQuestionBankDialog
-                  examId={exam.id}
-                  examTitle={exam.title}
-                  questionCount={exam.questionCount}
-                  hasAttempts={exam.hasAttempts}
-                  currentQuestions={exam.questions}
-                />
-                <McqScheduleSectionDialog
-                  examId={exam.id}
-                  examTitle={exam.title}
-                  sections={scheduleSections}
-                />
-              </>
+              <McqScheduleSectionDialog
+                examId={exam.id}
+                examTitle={exam.title}
+                questionCount={exam.questionCount}
+                strategyType={exam.strategyType}
+                strategyConfig={exam.strategyConfig}
+                sections={scheduleSections}
+              />
             )}
             {exam.canManage && (
               <Link href={`${basePath}/mcq/${exam.id}/edit`}>
@@ -167,7 +189,9 @@ export function McqExamDetailsView({
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Selection</span>
               <Badge variant="outline">
-                Random {exam.questionCount} of {exam.poolSize}
+                {exam.strategyType === "difficulty_mix" && exam.strategyConfig
+                  ? `Difficulty (${exam.strategyConfig.easy ?? 0}E/${exam.strategyConfig.medium ?? 0}M/${exam.strategyConfig.hard ?? 0}H) of ${exam.poolSize}`
+                  : `Random ${exam.questionCount} of ${exam.poolSize}`}
               </Badge>
             </div>
             <div className="flex items-center justify-between">
@@ -184,6 +208,16 @@ export function McqExamDetailsView({
               <span className="text-muted-foreground">Shuffle Mode</span>
               <Badge variant="secondary">
                 {formatMcqShuffleMode(exam.shuffleMode)}
+              </Badge>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">ShieldIt Proctoring</span>
+              <Badge
+                variant={
+                  (exam.requireShieldIt ?? true) ? "default" : "secondary"
+                }
+              >
+                {(exam.requireShieldIt ?? true) ? "Enabled" : "Disabled"}
               </Badge>
             </div>
             <div className="flex items-center justify-between">
@@ -210,11 +244,23 @@ export function McqExamDetailsView({
                 key={g.groupId}
                 className="rounded-lg border p-2.5 space-y-1 bg-muted/30"
               >
-                <div className="flex items-center justify-between font-medium">
+                <div className="flex items-center justify-between gap-2 font-medium">
                   <span>{g.group.name}</span>
-                  <Badge variant="outline" className="text-[11px]">
-                    {g.startTime || g.endTime ? "Custom Window" : "Default"}
-                  </Badge>
+                  <div className="flex items-center gap-1.5">
+                    {g.hasCustomQuestionBank && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        Custom QB ({g.poolSize ?? g.questions?.length ?? 0})
+                      </Badge>
+                    )}
+                    {g.attendancePosted && (
+                      <Badge variant="outline" className="text-[10px]">
+                        Attendance Posted
+                      </Badge>
+                    )}
+                    <Badge variant="outline" className="text-[11px]">
+                      {g.startTime || g.endTime ? "Custom Window" : "Default"}
+                    </Badge>
+                  </div>
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {formatDate(g.startTime ?? exam.startTime)} →{" "}
@@ -248,7 +294,9 @@ export function McqExamDetailsView({
           <CardHeader>
             <CardTitle>Uploaded Questions ({exam.questions.length})</CardTitle>
             <CardDescription>
-              Scoped exclusively to this MCQ exam.
+              {exam.canManage
+                ? "Default question pool scoped exclusively to this MCQ exam."
+                : `Active question pool for ${exam.groups[0]?.group.name ?? "assigned section"}. Use Schedule & Edit above to update a specific section's question bank.`}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -259,6 +307,9 @@ export function McqExamDetailsView({
                     <TableHead className="w-12">#</TableHead>
                     <TableHead>Question</TableHead>
                     <TableHead>Options</TableHead>
+                    <TableHead className="w-24 text-center">
+                      Difficulty
+                    </TableHead>
                     <TableHead className="w-20 text-center">Type</TableHead>
                     <TableHead className="w-28 text-center">Answer</TableHead>
                   </TableRow>
@@ -277,6 +328,16 @@ export function McqExamDetailsView({
                         <div>B: {q.optionB}</div>
                         <div>C: {q.optionC}</div>
                         <div>D: {q.optionD}</div>
+                        {q.optionE?.trim() && <div>E: {q.optionE}</div>}
+                        {q.optionF?.trim() && <div>F: {q.optionF}</div>}
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] capitalize"
+                        >
+                          {q.difficulty ?? "medium"}
+                        </Badge>
                       </TableCell>
                       <TableCell className="text-center">
                         <Badge

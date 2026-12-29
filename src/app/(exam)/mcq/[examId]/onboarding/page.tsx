@@ -3,11 +3,14 @@ import { AlertCircle } from "lucide-react";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { resolveStudentMcqWindow } from "@/actions/student/mcq";
+import {
+  getStudentMcqSectionAttendance,
+  resolveStudentMcqWindow,
+} from "@/actions/student/mcq";
 import { McqOnboardingClient } from "@/components/mcq/mcq-onboarding-client";
 import { Button } from "@/components/ui/button";
 import { db } from "@/db";
-import { mcqAttempts, mcqExamAttendance } from "@/db/schema/mcq";
+import { mcqAttempts } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
 
 export default async function McqOnboardingPage({
@@ -32,14 +35,13 @@ export default async function McqOnboardingPage({
 
   const { exam, effectiveStart, effectiveEnd } = resolved;
 
-  // PR-71 Attendance Lockout Check
-  if (exam.attendancePosted) {
-    const attendance = await db.query.mcqExamAttendance.findFirst({
-      where: and(
-        eq(mcqExamAttendance.examId, examId),
-        eq(mcqExamAttendance.userId, userId),
-      ),
-    });
+  // PR-71 Attendance Lockout Check (per assigned section)
+  if (resolved.attendancePosted) {
+    const attendance = await getStudentMcqSectionAttendance(
+      examId,
+      userId,
+      resolved.targetGroupId,
+    );
 
     if (attendance && !attendance.present) {
       return (
@@ -123,6 +125,7 @@ export default async function McqOnboardingPage({
           totalMarks: Number(
             (exam.questionCount * exam.marksPerQuestion).toFixed(2),
           ),
+          requireShieldIt: exam.requireShieldIt,
         }}
       />
     </div>

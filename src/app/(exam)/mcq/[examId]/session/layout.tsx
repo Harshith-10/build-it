@@ -2,12 +2,13 @@ import { and, eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import {
+  getStudentMcqSectionAttendance,
   gradeAndFinalizeMcqAttempt,
   resolveStudentMcqWindow,
 } from "@/actions/student/mcq";
 import { McqProtection } from "@/components/mcq/mcq-protection";
 import { db } from "@/db";
-import { mcqAttempts, mcqExamAttendance } from "@/db/schema/mcq";
+import { mcqAttempts } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
 import { buildMcqTimingSnapshot } from "@/lib/mcq";
 
@@ -47,13 +48,14 @@ export default async function McqSessionLayout({
     redirect(`/mcq/${examId}/onboarding`);
   }
 
-  if (attempt.exam.attendancePosted) {
-    const attendance = await db.query.mcqExamAttendance.findFirst({
-      where: and(
-        eq(mcqExamAttendance.examId, examId),
-        eq(mcqExamAttendance.userId, session.user.id),
-      ),
-    });
+  const resolved = await resolveStudentMcqWindow(examId, session.user.id);
+
+  if (resolved?.attendancePosted) {
+    const attendance = await getStudentMcqSectionAttendance(
+      examId,
+      session.user.id,
+      resolved.targetGroupId,
+    );
     if (attendance && !attendance.present) {
       redirect(`/mcq/${examId}/onboarding`);
     }
@@ -63,7 +65,6 @@ export default async function McqSessionLayout({
     redirect(`/mcq/${examId}/results`);
   }
 
-  const resolved = await resolveStudentMcqWindow(examId, session.user.id);
   const timing = buildMcqTimingSnapshot({
     startedAt: attempt.startedAt,
     durationMinutes: attempt.exam.durationMinutes,

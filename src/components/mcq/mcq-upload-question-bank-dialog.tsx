@@ -46,6 +46,9 @@ export type McqExistingQuestion = {
   optionB: string;
   optionC: string;
   optionD: string;
+  optionE?: string | null;
+  optionF?: string | null;
+  difficulty?: string;
   questionType?: string;
   correctOption: string;
   correctOptions?: string[];
@@ -295,8 +298,7 @@ export function McqUploadQuestionBankDialog({
                   </div>
                   <Badge variant="secondary" className="gap-1">
                     <FileSpreadsheet className="h-3 w-3" />
-                    Previewing {Math.min(uploadedQuestions.length, 20)} of{" "}
-                    {uploadedQuestions.length}
+                    Showing all {uploadedQuestions.length} questions
                   </Badge>
                 </div>
 
@@ -332,7 +334,7 @@ export function McqUploadQuestionBankDialog({
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {uploadedQuestions.slice(0, 20).map((q, idx) => (
+                      {uploadedQuestions.map((q, idx) => (
                         <TableRow key={`${idx}-${q.questionText.slice(0, 20)}`}>
                           <TableCell className="text-xs text-muted-foreground">
                             {idx + 1}
