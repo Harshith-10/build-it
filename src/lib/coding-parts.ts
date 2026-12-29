@@ -49,6 +49,16 @@ export function roundMarks(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+export function isExternalBestOfOnePart(
+  part: { title?: string },
+  partIndex: number,
+  isExternalAssessment = false,
+): boolean {
+  if (!isExternalAssessment) return false;
+  const normalizedTitle = (part.title || "").trim().toLowerCase();
+  return partIndex === 1 || /^part[\s_-]*b$/.test(normalizedTitle);
+}
+
 export function computePartQuestionCount(part: CodingAssessmentPart): number {
   if (part.strategyType === "random_n") {
     return Math.max(0, Math.floor(Number(part.count) || 0));
@@ -437,9 +447,30 @@ export function computeQuestionScoreRatios(
   return { passedQuestionIds, questionScores };
 }
 
+function computeBestOfOnePartScore(
+  part: AssignedExamPart,
+  questionScores: Record<string, number>,
+  passedQuestionIds: Set<string>,
+): number {
+  if (part.questions.length === 0) return 0;
+  let best = 0;
+  for (const q of part.questions) {
+    const effectiveMax =
+      part.strategyType !== "difficulty_mix" ? part.totalMarks : q.maxMarks;
+    const earned = passedQuestionIds.has(q.questionId)
+      ? effectiveMax
+      : effectiveMax * (questionScores[q.questionId] ?? 0);
+    if (earned > best) {
+      best = earned;
+    }
+  }
+  return Math.min(part.totalMarks, roundMarks(best));
+}
+
 export function calculateMultiPartScoreBreakdown(
   assignedParts: AssignedExamPart[],
   submissionRows: SubmissionScoreInput[],
+  options?: { isExternalAssessment?: boolean },
 ): PartScoreBreakdown[] {
   const allQuestionIds = assignedParts.flatMap((p) =>
     p.questions.map((q) => q.questionId),
@@ -449,14 +480,21 @@ export function calculateMultiPartScoreBreakdown(
     submissionRows,
   );
   const attemptedSet = new Set(submissionRows.map((s) => s.questionId));
+  const isExternal = Boolean(options?.isExternalAssessment);
 
-  return assignedParts.map((part) => {
+  return assignedParts.map((part, idx) => {
     const attemptedCount = part.questions.filter((q) =>
       attemptedSet.has(q.questionId),
     ).length;
 
     let partScore = 0;
-    if (part.questions.length > 0) {
+    if (isExternalBestOfOnePart(part, idx, isExternal)) {
+      partScore = computeBestOfOnePartScore(
+        part,
+        questionScores,
+        passedQuestionIds,
+      );
+    } else if (part.questions.length > 0) {
       const allPartQuestionsPassed = part.questions.every((q) =>
         passedQuestionIds.has(q.questionId),
       );
@@ -481,15 +519,70 @@ export function calculateMultiPartScoreBreakdown(
   });
 }
 
+export function calculateMultiPartQuestionScores(
+  assignedParts: AssignedExamPart[],
+  submissionRows: SubmissionScoreInput[],
+  options?: { isExternalAssessment?: boolean },
+): Array<{
+  partId: string;
+  title: string;
+  questionScores: number[];
+}> {
+  const allQuestionIds = assignedParts.flatMap((p) =>
+    p.questions.map((q) => q.questionId),
+  );
+  const { passedQuestionIds, questionScores } = computeQuestionScoreRatios(
+    allQuestionIds,
+    submissionRows,
+  );
+  const isExternal = Boolean(options?.isExternalAssessment);
+
+  return assignedParts.map((part, idx) => {
+    if (isExternalBestOfOnePart(part, idx, isExternal)) {
+      return {
+        partId: part.partId,
+        title: part.title,
+        questionScores: [
+          computeBestOfOnePartScore(part, questionScores, passedQuestionIds),
+        ],
+      };
+    }
+
+    return {
+      partId: part.partId,
+      title: part.title,
+      questionScores: part.questions.map((q) => {
+        if (passedQuestionIds.has(q.questionId)) {
+          return roundMarks(q.maxMarks);
+        }
+        const ratio = questionScores[q.questionId] ?? 0;
+        return roundMarks(q.maxMarks * ratio);
+      }),
+    };
+  });
+}
+
 export function calculateMultiPartScore(
   assignedParts: AssignedExamPart[],
   questionScores: Record<string, number>,
   passedQuestionIds: Set<string>,
+  options?: { isExternalAssessment?: boolean },
 ): number {
   let total = 0;
+  const isExternal = Boolean(options?.isExternalAssessment);
 
-  for (const part of assignedParts) {
+  for (let idx = 0; idx < assignedParts.length; idx++) {
+    const part = assignedParts[idx];
     if (part.questions.length === 0) continue;
+
+    if (isExternalBestOfOnePart(part, idx, isExternal)) {
+      total += computeBestOfOnePartScore(
+        part,
+        questionScores,
+        passedQuestionIds,
+      );
+      continue;
+    }
 
     const allPartQuestionsPassed = part.questions.every((q) =>
       passedQuestionIds.has(q.questionId),

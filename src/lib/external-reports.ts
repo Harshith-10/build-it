@@ -1,51 +1,29 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import ExcelJS from "exceljs";
-import type { ExamCdcReportData } from "@/actions/admin/exams";
 import { db } from "@/db";
 import {
   examAssignments,
   examGroupFaculty,
   exams,
-  questions,
+  submissions,
   user,
   userGroupMembers,
   userGroups,
 } from "@/db/schema";
 import { normalizeBranch } from "@/lib/branch-utils";
 import {
-  calculateMultiPartScoreBreakdown,
-  computeExamTotalMarksFromParts,
+  calculateMultiPartQuestionScores,
+  computePartQuestionCount,
   getMultiPartStrategyParts,
+  isExternalBestOfOnePart,
+  roundMarks,
 } from "@/lib/coding-parts";
 import { finalizeExpiredExamAssignments } from "@/lib/exam-finalization";
+import type { ExternalAssessmentPdfReportData } from "@/lib/export-exam-cdc-pdf";
 import {
   getAuthorizedIndividualStudentIds,
   getFacultyAuthorizedGroupIds,
 } from "@/lib/external-attendance";
-
-const OFFICIAL_BRANCH_DISPLAY_NAME: Record<string, string> = {
-  CSE: "Computer Science and Engineering",
-  CSM: "CSE (AI & ML)",
-  CSD: "CSE (Data Science)",
-  IT: "Information Technology",
-  ECE: "Electronics and Communication Engineering",
-  EEE: "Electrical and Electronics Engineering",
-  MECH: "Mechanical Engineering",
-  CIVIL: "Civil Engineering",
-  AERO: "Aeronautical Engineering",
-};
-
-const STANDARD_BRANCH_ORDER = [
-  "CSE",
-  "CSM",
-  "CSD",
-  "IT",
-  "ECE",
-  "EEE",
-  "MECH",
-  "CIVIL",
-  "AERO",
-];
 
 function toRomanNumeral(value: number | string | null | undefined): string {
   const n =
@@ -79,59 +57,23 @@ function extractWeekNumber(
   return null;
 }
 
-function computeTotalPossibleForAssignment(
-  selectedExam: {
-    gradingStrategy: string;
-    gradingConfig: unknown;
-    strategyType: string;
-    strategyConfig: unknown;
-  },
-  assignedQIds: string[],
-  questionMap: Map<string, string>,
-): number {
-  const gradingStrategy = selectedExam.gradingStrategy;
-  const gradingConfig = selectedExam.gradingConfig as
-    | Record<string, any>
-    | undefined;
-
-  if (gradingStrategy === "multi_part") {
-    const parts = getMultiPartStrategyParts(
-      selectedExam.strategyType,
-      selectedExam.strategyConfig,
-    );
-    if (parts && parts.length > 0) {
-      return computeExamTotalMarksFromParts(parts);
-    }
-    return Number(gradingConfig?.totalMarks) || 100;
-  }
-
-  let totalPossible = 0;
-  if (gradingStrategy === "linear") {
-    const marksPerQ = Number(gradingConfig?.totalMarks) || 0;
-    totalPossible = assignedQIds.length * marksPerQ;
-  } else if (gradingStrategy === "difficulty_based") {
-    for (const qId of assignedQIds) {
-      const diff = questionMap.get(qId) || "medium";
-      if (diff === "easy") totalPossible += Number(gradingConfig?.easyWeight) || 5;
-      else if (diff === "hard") totalPossible += Number(gradingConfig?.hardWeight) || 20;
-      else totalPossible += Number(gradingConfig?.mediumWeight) || 10;
-    }
-  } else if (gradingStrategy === "count_based") {
-    const thresholds = (gradingConfig?.thresholds || []) as {
-      count: number;
-      marks: number;
-    }[];
-    if (thresholds.length > 0) {
-      totalPossible = Math.max(...thresholds.map((t) => t.marks));
-    }
-  }
-
-  return totalPossible > 0
-    ? totalPossible
-    : Number(gradingConfig?.totalMarks) || 100;
+interface ReportPartMeta {
+  id: string;
+  title: string;
+  questionCount: number;
 }
 
-async function resolveScopedAssignments(params: {
+interface ReportStudentRow {
+  sNo: number;
+  rollNumber: string;
+  name: string;
+  branch: string;
+  attempted: boolean;
+  questionScores: number[];
+  totalScore: number;
+}
+
+async function resolveExternalReportRows(params: {
   examId: string;
   isAdmin: boolean;
   actorUserId: string;
@@ -157,8 +99,8 @@ async function resolveScopedAssignments(params: {
 
   await finalizeExpiredExamAssignments(params.examId);
 
-  let studentIdsFilter: string[] | undefined;
   let scopeLabel = "Overall";
+  const targetStudentIds = new Set<string>();
 
   if (!params.isAdmin) {
     const [allowedGroupIds, allowedIndividualIds] = await Promise.all([
@@ -180,7 +122,9 @@ async function resolveScopedAssignments(params: {
     }
 
     const scopeParts: string[] = [];
-    const studentIdSet = new Set<string>(allowedIndividualIds);
+    for (const id of allowedIndividualIds) {
+      targetStudentIds.add(id);
+    }
 
     if (allowedGroupIds.length > 0) {
       const [groups, members] = await Promise.all([
@@ -197,7 +141,7 @@ async function resolveScopedAssignments(params: {
         if (g.name) scopeParts.push(g.name);
       }
       for (const m of members) {
-        studentIdSet.add(m.userId);
+        targetStudentIds.add(m.userId);
       }
     }
 
@@ -207,53 +151,208 @@ async function resolveScopedAssignments(params: {
 
     scopeLabel =
       scopeParts.length > 0 ? scopeParts.join(", ") : "Assigned Section";
-    studentIdsFilter = Array.from(studentIdSet);
+  } else {
+    const assignedGroupIds = selectedExam.groups.map((g) => g.groupId);
+    const individualIds = getAuthorizedIndividualStudentIds(
+      selectedExam,
+      params.actorUserId,
+      true,
+    );
+    for (const id of individualIds) {
+      targetStudentIds.add(id);
+    }
+
+    if (assignedGroupIds.length > 0) {
+      const members = await db.query.userGroupMembers.findMany({
+        where: inArray(userGroupMembers.groupId, assignedGroupIds),
+        columns: { userId: true },
+      });
+      for (const m of members) {
+        targetStudentIds.add(m.userId);
+      }
+    }
   }
 
-  const assignmentsData = await db
-    .select({
-      assignment: examAssignments,
-      user: user,
-    })
-    .from(examAssignments)
-    .innerJoin(user, eq(examAssignments.userId, user.id))
-    .where(
-      and(
-        eq(examAssignments.examId, params.examId),
-        studentIdsFilter && studentIdsFilter.length > 0
-          ? inArray(examAssignments.userId, studentIdsFilter)
-          : studentIdsFilter
-            ? sql`1 = 0`
-            : undefined,
-      ),
-    );
+  // Fetch assignments for the exam
+  const allAssignments = await db.query.examAssignments.findMany({
+    where: eq(examAssignments.examId, params.examId),
+  });
 
-  const allAssignedQuestionIds = Array.from(
-    new Set(
-      assignmentsData.flatMap(
-        (a) => (a.assignment.assignedQuestionIds as string[]) || [],
-      ),
-    ),
+  if (params.isAdmin) {
+    for (const a of allAssignments) {
+      targetStudentIds.add(a.userId);
+    }
+  }
+
+  const scopedStudentIds = Array.from(targetStudentIds);
+  if (scopedStudentIds.length === 0) {
+    return {
+      selectedExam,
+      parts: [] as ReportPartMeta[],
+      students: [] as ReportStudentRow[],
+      scopeLabel,
+      studentRowsForMeta: [] as Array<{
+        branch: string | null;
+        section: string | null;
+        semester: string | null;
+      }>,
+    };
+  }
+
+  const studentUsers = await db.query.user.findMany({
+    where: inArray(user.id, scopedStudentIds),
+    columns: {
+      id: true,
+      name: true,
+      username: true,
+      displayUsername: true,
+      branch: true,
+      section: true,
+      semester: true,
+      role: true,
+    },
+  });
+
+  const filteredUsers = studentUsers.filter(
+    (u) => u.role !== "admin" && u.role !== "faculty",
   );
 
-  const allAssignedQuestions =
-    allAssignedQuestionIds.length > 0
-      ? await db.query.questions.findMany({
-          where: inArray(questions.id, allAssignedQuestionIds),
-          columns: { id: true, difficulty: true },
-        })
+  const assignmentByUserId = new Map(
+    allAssignments.map((a) => [a.userId, a]),
+  );
+
+  const scopedAssignmentIds = filteredUsers
+    .map((u) => assignmentByUserId.get(u.id)?.id)
+    .filter((id): id is string => Boolean(id));
+
+  const submissionsByAssignment = new Map<
+    string,
+    Array<{
+      questionId: string;
+      testCasesPassed: number | null;
+      totalTestCases: number | null;
+      verdict: string | null;
+    }>
+  >();
+
+  if (scopedAssignmentIds.length > 0) {
+    const subRows = await db
+      .select({
+        assignmentId: submissions.assignmentId,
+        questionId: submissions.questionId,
+        testCasesPassed: submissions.testCasesPassed,
+        totalTestCases: submissions.totalTestCases,
+        verdict: submissions.verdict,
+      })
+      .from(submissions)
+      .where(inArray(submissions.assignmentId, scopedAssignmentIds));
+
+    for (const r of subRows) {
+      const list = submissionsByAssignment.get(r.assignmentId) || [];
+      list.push(r);
+      submissionsByAssignment.set(r.assignmentId, list);
+    }
+  }
+
+  const multiParts = getMultiPartStrategyParts(
+    selectedExam.strategyType,
+    selectedExam.strategyConfig,
+  );
+  const parts: ReportPartMeta[] =
+    multiParts && multiParts.length > 0
+      ? multiParts.map((p, idx) => ({
+          id: p.id,
+          title: p.title,
+          questionCount: isExternalBestOfOnePart(p, idx, true)
+            ? 1
+            : Math.max(1, computePartQuestionCount(p)),
+        }))
       : [];
 
-  const questionMap = new Map<string, string>();
-  for (const q of allAssignedQuestions) {
-    questionMap.set(q.id, q.difficulty || "medium");
-  }
+  const totalScoreCols =
+    parts.length > 0
+      ? parts.reduce((sum, p) => sum + p.questionCount, 0)
+      : 1;
+
+  const unorderedRows = filteredUsers.map((studentUser) => {
+    const rollNumber = studentUser.username
+      ? studentUser.username.toUpperCase()
+      : studentUser.displayUsername
+        ? studentUser.displayUsername.toUpperCase()
+        : "N/A";
+    const branch = studentUser.branch
+      ? normalizeBranch(studentUser.branch)
+      : "OTHER";
+    const assignment = assignmentByUserId.get(studentUser.id);
+    const attempted = Boolean(assignment);
+
+    let questionScores: number[] = [];
+    let totalScore = 0;
+
+    if (assignment) {
+      totalScore = roundMarks(assignment.score ?? 0);
+      if (parts.length > 0) {
+        if (
+          Array.isArray(assignment.assignedParts) &&
+          assignment.assignedParts.length > 0
+        ) {
+          const partScores = calculateMultiPartQuestionScores(
+            assignment.assignedParts,
+            submissionsByAssignment.get(assignment.id) || [],
+            { isExternalAssessment: true },
+          );
+          for (let idx = 0; idx < parts.length; idx++) {
+            const meta = parts[idx];
+            const matched =
+              partScores.find((ps) => ps.partId === meta.id) ?? partScores[idx];
+            const rawScores = matched?.questionScores ?? [];
+            for (let qIdx = 0; qIdx < meta.questionCount; qIdx++) {
+              questionScores.push(rawScores[qIdx] ?? 0);
+            }
+          }
+        } else {
+          questionScores = new Array(totalScoreCols).fill(0);
+          questionScores[0] = totalScore;
+        }
+      }
+    }
+
+    return {
+      rollNumber,
+      name: studentUser.name || "Unknown",
+      branch,
+      attempted,
+      questionScores,
+      totalScore,
+    };
+  });
+
+  // Sort strictly by roll number ascending (0-9 before A-Z, e.g. 24951A0501..24951A0599..24951A05A0..24951A05M4)
+  unorderedRows.sort((a, b) => {
+    const rollA = a.rollNumber.trim().toUpperCase();
+    const rollB = b.rollNumber.trim().toUpperCase();
+    if (rollA === "N/A" && rollB !== "N/A") return 1;
+    if (rollB === "N/A" && rollA !== "N/A") return -1;
+    if (rollA < rollB) return -1;
+    if (rollA > rollB) return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  const students: ReportStudentRow[] = unorderedRows.map((row, idx) => ({
+    sNo: idx + 1,
+    ...row,
+  }));
 
   return {
     selectedExam,
-    assignmentsData,
-    questionMap,
+    parts,
+    students,
     scopeLabel,
+    studentRowsForMeta: filteredUsers.map((u) => ({
+      branch: u.branch,
+      section: u.section,
+      semester: u.semester,
+    })),
   };
 }
 
@@ -264,130 +363,17 @@ export async function buildExternalAssessmentCdcReportData(params: {
   actorName?: string | null;
 }): Promise<{
   success: boolean;
-  data?: ExamCdcReportData;
+  data?: ExternalAssessmentPdfReportData;
   error?: string;
 }> {
   try {
-    const resolved = await resolveScopedAssignments(params);
+    const resolved = await resolveExternalReportRows(params);
     if ("error" in resolved) {
       return { success: false, error: resolved.error };
     }
 
-    const { selectedExam, assignmentsData, questionMap, scopeLabel } =
+    const { selectedExam, parts, students, scopeLabel, studentRowsForMeta } =
       resolved;
-
-    const studentList = assignmentsData.map((record) => {
-      const startedAt = record.assignment.startedAt;
-      const completedAt = record.assignment.completedAt;
-      let timeMin = 0;
-      if (startedAt && completedAt) {
-        const diffMs =
-          new Date(completedAt).getTime() - new Date(startedAt).getTime();
-        timeMin = Math.max(0, Math.round(diffMs / 60000));
-      } else if (startedAt) {
-        const diffMs = Date.now() - new Date(startedAt).getTime();
-        const durationMin = selectedExam.durationMinutes || 180;
-        timeMin = Math.max(
-          0,
-          Math.min(Math.round(diffMs / 60000), durationMin),
-        );
-      }
-
-      const branch = record.user.branch
-        ? normalizeBranch(record.user.branch)
-        : "OTHER";
-      const rollNumber = record.user.username
-        ? record.user.username.toUpperCase()
-        : record.user.displayUsername
-          ? record.user.displayUsername.toUpperCase()
-          : "N/A";
-
-      const rawScore = record.assignment.score ?? 0;
-      const assignedQIds =
-        (record.assignment.assignedQuestionIds as string[]) || [];
-      const totalPossible = computeTotalPossibleForAssignment(
-        selectedExam,
-        assignedQIds,
-        questionMap,
-      );
-
-      const scaledScore =
-        totalPossible > 0 ? (rawScore / totalPossible) * 100 : rawScore;
-
-      let badge = "";
-      if (scaledScore >= 99.99 || rawScore >= totalPossible) {
-        badge = "Excellence";
-      } else if (scaledScore >= 90) {
-        badge = "Elite";
-      } else if (scaledScore >= 80) {
-        badge = "Gold";
-      } else if (scaledScore >= 75) {
-        badge = "Silver";
-      }
-
-      return {
-        name: record.user.name || "Unknown",
-        rollNumber,
-        branch,
-        marks: Math.round(scaledScore),
-        badge,
-        timeMin,
-      };
-    });
-
-    studentList.sort((a, b) => {
-      if (b.marks !== a.marks) return b.marks - a.marks;
-      if (a.timeMin !== b.timeMin) return a.timeMin - b.timeMin;
-      return a.name.localeCompare(b.name);
-    });
-
-    const students = studentList.map((s, idx) => ({
-      sNo: idx + 1,
-      ...s,
-    }));
-
-    const presentBranches = Array.from(new Set(students.map((s) => s.branch)));
-    const orderedBranches = [
-      ...STANDARD_BRANCH_ORDER.filter((b) => presentBranches.includes(b)),
-      ...presentBranches.filter((b) => !STANDARD_BRANCH_ORDER.includes(b)),
-    ];
-
-    const branchSummary = orderedBranches.map((code) => {
-      const branchStudents = students.filter((s) => s.branch === code);
-      let excellence = 0;
-      let elite = 0;
-      let gold = 0;
-      let silver = 0;
-      let others = 0;
-
-      for (const s of branchStudents) {
-        if (s.badge === "Excellence") excellence++;
-        else if (s.badge === "Elite") elite++;
-        else if (s.badge === "Gold") gold++;
-        else if (s.badge === "Silver") silver++;
-        else others++;
-      }
-
-      return {
-        branchCode: code,
-        branchName: OFFICIAL_BRANCH_DISPLAY_NAME[code] || code,
-        total: branchStudents.length,
-        excellence,
-        elite,
-        gold,
-        silver,
-        others,
-      };
-    });
-
-    const totals = {
-      total: students.length,
-      excellence: branchSummary.reduce((acc, b) => acc + b.excellence, 0),
-      elite: branchSummary.reduce((acc, b) => acc + b.elite, 0),
-      gold: branchSummary.reduce((acc, b) => acc + b.gold, 0),
-      silver: branchSummary.reduce((acc, b) => acc + b.silver, 0),
-      others: branchSummary.reduce((acc, b) => acc + b.others, 0),
-    };
 
     let facultyName = !params.isAdmin ? params.actorName || "" : "";
     if (!facultyName) {
@@ -417,8 +403,6 @@ export async function buildExternalAssessmentCdcReportData(params: {
       facultyName = params.actorName || "Faculty Incharge";
     }
 
-    const topic = selectedExam.description?.trim() || selectedExam.title;
-
     let branchAndSection = scopeLabel;
     if (params.isAdmin) {
       const nonGlobalGroups = selectedExam.groups
@@ -442,16 +426,12 @@ export async function buildExternalAssessmentCdcReportData(params: {
             : nonGlobalGroups.join(", ");
       } else if (individualCount > 0) {
         branchAndSection = "Individual Students";
-      } else if (assignmentsData.length > 0) {
+      } else if (studentRowsForMeta.length > 0) {
         const distinctBranches = Array.from(
-          new Set(
-            assignmentsData.map((r) => r.user.branch?.trim()).filter(Boolean),
-          ),
+          new Set(studentRowsForMeta.map((r) => r.branch?.trim()).filter(Boolean)),
         );
         const distinctSections = Array.from(
-          new Set(
-            assignmentsData.map((r) => r.user.section?.trim()).filter(Boolean),
-          ),
+          new Set(studentRowsForMeta.map((r) => r.section?.trim()).filter(Boolean)),
         );
         if (distinctBranches.length === 1 && distinctSections.length === 1) {
           branchAndSection = `${distinctBranches[0]} - ${distinctSections[0]}`;
@@ -462,9 +442,7 @@ export async function buildExternalAssessmentCdcReportData(params: {
     }
 
     const studentSemesters = Array.from(
-      new Set(
-        assignmentsData.map((r) => r.user.semester?.trim()).filter(Boolean),
-      ),
+      new Set(studentRowsForMeta.map((r) => r.semester?.trim()).filter(Boolean)),
     );
     const fallbackSem =
       studentSemesters.length === 1 ? studentSemesters[0] : null;
@@ -492,21 +470,21 @@ export async function buildExternalAssessmentCdcReportData(params: {
           title: selectedExam.title,
           startTime: selectedExam.startTime,
           endTime: selectedExam.endTime,
-          totalPossibleScore: 100,
         },
-        role: params.isAdmin ? "admin" : "faculty",
-        scopeLabel,
         facultyName,
         branchAndSection,
         courseHeader,
         resultHeader,
         weekNo,
-        topic,
-        batch: branchAndSection,
-        totalAppeared: students.length,
-        branchSummary,
-        totals,
-        students,
+        parts,
+        students: students.map((s) => ({
+          sNo: s.sNo,
+          rollNumber: s.rollNumber,
+          name: s.name,
+          attempted: s.attempted,
+          questionScores: s.questionScores,
+          totalScore: s.totalScore,
+        })),
       },
     };
   } catch (error) {
@@ -516,6 +494,132 @@ export async function buildExternalAssessmentCdcReportData(params: {
       error: error instanceof Error ? error.message : "Failed to load report",
     };
   }
+}
+
+function populateExternalExcelSheet(
+  sheet: ExcelJS.Worksheet,
+  parts: ReportPartMeta[],
+  rows: ReportStudentRow[],
+  headerFillColor: string,
+) {
+  const hasParts = parts.length > 0;
+  const totalScoreCols = hasParts
+    ? parts.reduce((sum, p) => sum + p.questionCount, 0)
+    : 1;
+
+  // Build column definitions
+  const cols: Array<{ header: string; width: number }> = [
+    { header: "S No.", width: 10 },
+    { header: "Roll No.", width: 20 },
+    { header: "Name of the Student", width: 32 },
+  ];
+
+  if (hasParts) {
+    for (const part of parts) {
+      for (let q = 0; q < part.questionCount; q++) {
+        cols.push({
+          header: q === 0 ? part.title.toUpperCase() : "",
+          width: 14,
+        });
+      }
+    }
+  } else {
+    cols.push({ header: "Score", width: 14 });
+  }
+
+  sheet.columns = cols.map((c, idx) => ({
+    header: c.header,
+    key: `col_${idx}`,
+    width: c.width,
+  }));
+
+  const cellBorder: Partial<ExcelJS.Borders> = {
+    top: { style: "thin", color: { argb: "FFCBD5E1" } },
+    bottom: { style: "thin", color: { argb: "FFCBD5E1" } },
+    left: { style: "thin", color: { argb: "FFCBD5E1" } },
+    right: { style: "thin", color: { argb: "FFCBD5E1" } },
+  };
+
+  const headerRow = sheet.getRow(1);
+  headerRow.height = 28;
+  headerRow.fill = {
+    type: "pattern",
+    pattern: "solid",
+    fgColor: { argb: headerFillColor },
+  };
+  headerRow.font = {
+    name: "Calibri",
+    size: 11,
+    bold: true,
+    color: { argb: "FFFFFFFF" },
+  };
+  headerRow.alignment = { vertical: "middle", horizontal: "center" };
+  headerRow.eachCell((cell) => {
+    cell.border = cellBorder;
+  });
+
+  // Merge grouped part headers across their sub-columns
+  if (hasParts) {
+    let colCursor = 4;
+    for (const part of parts) {
+      if (part.questionCount > 1) {
+        sheet.mergeCells(1, colCursor, 1, colCursor + part.questionCount - 1);
+      }
+      colCursor += part.questionCount;
+    }
+  }
+
+  rows.forEach((s, idx) => {
+    const values: Array<string | number> = [
+      idx + 1,
+      s.rollNumber.toUpperCase(),
+      s.name.toUpperCase(),
+    ];
+
+    if (!s.attempted) {
+      values.push("Absent");
+      for (let i = 1; i < totalScoreCols; i++) {
+        values.push("");
+      }
+    } else if (hasParts) {
+      for (const score of s.questionScores) {
+        values.push(score);
+      }
+    } else {
+      values.push(s.totalScore);
+    }
+
+    const r = sheet.addRow(values);
+    r.height = 22;
+    r.getCell(1).alignment = { vertical: "middle", horizontal: "center" };
+    r.getCell(2).alignment = { vertical: "middle", horizontal: "center" };
+    r.getCell(3).alignment = { vertical: "middle", horizontal: "left" };
+
+    if (!s.attempted) {
+      if (totalScoreCols > 1) {
+        sheet.mergeCells(r.number, 4, r.number, 3 + totalScoreCols);
+      }
+      const absentCell = r.getCell(4);
+      absentCell.alignment = { vertical: "middle", horizontal: "center" };
+      absentCell.font = {
+        bold: true,
+        color: { argb: "FFB91C1C" },
+      };
+    } else {
+      for (let i = 0; i < totalScoreCols; i++) {
+        r.getCell(4 + i).alignment = {
+          vertical: "middle",
+          horizontal: "center",
+        };
+      }
+    }
+
+    r.eachCell({ includeEmpty: true }, (cell) => {
+      cell.border = cellBorder;
+    });
+  });
+
+  sheet.views = [{ state: "frozen", ySplit: 1 }];
 }
 
 export async function buildExternalAssessmentExcelReport(params: {
@@ -528,7 +632,7 @@ export async function buildExternalAssessmentExcelReport(params: {
   error?: string;
 }> {
   try {
-    const resolved = await resolveScopedAssignments({
+    const resolved = await resolveExternalReportRows({
       examId: params.examId,
       isAdmin: true,
       actorUserId: params.actorUserId,
@@ -537,252 +641,24 @@ export async function buildExternalAssessmentExcelReport(params: {
       return { success: false, error: resolved.error };
     }
 
-    const { selectedExam, assignmentsData, questionMap } = resolved;
+    const { selectedExam, parts, students } = resolved;
 
-    if (assignmentsData.length === 0) {
+    if (students.length === 0) {
       return {
         success: false,
-        error: "No student attempts found for this external assessment.",
+        error: "No students assigned to this external assessment.",
       };
     }
-
-    // Fetch submissions if multi-part so part columns can be included
-    const multiParts = getMultiPartStrategyParts(
-      selectedExam.strategyType,
-      selectedExam.strategyConfig,
-    );
-    const submissionsByAssignment = new Map<
-      string,
-      Array<{
-        questionId: string;
-        testCasesPassed: number | null;
-        totalTestCases: number | null;
-        verdict: string | null;
-      }>
-    >();
-
-    if (multiParts && multiParts.length > 0) {
-      const assignmentIds = assignmentsData.map((r) => r.assignment.id);
-      const { submissions } = await import("@/db/schema/assignments");
-      const rows = await db
-        .select({
-          assignmentId: submissions.assignmentId,
-          questionId: submissions.questionId,
-          testCasesPassed: submissions.testCasesPassed,
-          totalTestCases: submissions.totalTestCases,
-          verdict: submissions.verdict,
-        })
-        .from(submissions)
-        .where(inArray(submissions.assignmentId, assignmentIds));
-
-      for (const r of rows) {
-        const list = submissionsByAssignment.get(r.assignmentId) || [];
-        list.push(r);
-        submissionsByAssignment.set(r.assignmentId, list);
-      }
-    }
-
-    const studentData = assignmentsData.map((record) => {
-      const startedAt = record.assignment.startedAt;
-      const completedAt = record.assignment.completedAt;
-      let timeMin = 0;
-      if (startedAt && completedAt) {
-        const diffMs =
-          new Date(completedAt).getTime() - new Date(startedAt).getTime();
-        timeMin = Math.max(0, Math.round(diffMs / 60000));
-      } else if (startedAt) {
-        const diffMs = Date.now() - new Date(startedAt).getTime();
-        timeMin = Math.max(0, Math.round(diffMs / 60000));
-      }
-
-      const normalized = record.user.branch
-        ? normalizeBranch(record.user.branch)
-        : "OTHER";
-      const rollNumber = record.user.username
-        ? record.user.username.toUpperCase()
-        : record.user.displayUsername
-          ? record.user.displayUsername.toUpperCase()
-          : "N/A";
-
-      const rawScore = record.assignment.score ?? 0;
-      const assignedQIds =
-        (record.assignment.assignedQuestionIds as string[]) || [];
-      const totalPossible = computeTotalPossibleForAssignment(
-        selectedExam,
-        assignedQIds,
-        questionMap,
-      );
-      const percentScore =
-        totalPossible > 0 ? (rawScore / totalPossible) * 100 : rawScore;
-
-      let badge = "-";
-      if (percentScore >= 99.99 || rawScore >= totalPossible) {
-        badge = "Excellence";
-      } else if (percentScore >= 90) {
-        badge = "Elite";
-      } else if (percentScore >= 80) {
-        badge = "Gold";
-      } else if (percentScore >= 75) {
-        badge = "Silver";
-      }
-
-      const partScores =
-        Array.isArray(record.assignment.assignedParts) &&
-        record.assignment.assignedParts.length > 0
-          ? calculateMultiPartScoreBreakdown(
-              record.assignment.assignedParts,
-              submissionsByAssignment.get(record.assignment.id) || [],
-            )
-          : [];
-
-      return {
-        name: record.user.name || "Unknown",
-        rollNumber,
-        branch: normalized,
-        score: rawScore,
-        badge,
-        timeMin,
-        partScores,
-      };
-    });
-
-    studentData.sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      if (a.timeMin !== b.timeMin) return a.timeMin - b.timeMin;
-      return a.name.localeCompare(b.name);
-    });
-
-    const partHeaders =
-      multiParts && multiParts.length > 0
-        ? multiParts.map((p) => ({
-            header: `${p.title} (${p.totalMarks})`,
-            key: `part_${p.id}`,
-            width: 18,
-          }))
-        : [];
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = "BuildIT Admin";
     workbook.created = new Date();
 
-    const cellBorder: Partial<ExcelJS.Borders> = {
-      top: { style: "thin", color: { argb: "FFE2E8F0" } },
-      bottom: { style: "thin", color: { argb: "FFE2E8F0" } },
-      left: { style: "thin", color: { argb: "FFE2E8F0" } },
-      right: { style: "thin", color: { argb: "FFE2E8F0" } },
-    };
+    const overallSheet = workbook.addWorksheet("Overall Report");
+    populateExternalExcelSheet(overallSheet, parts, students, "FF1E293B");
 
-    const applyBadgeStyle = (cell: ExcelJS.Cell, badge: string) => {
-      cell.alignment = { vertical: "middle", horizontal: "center" };
-      if (badge === "Excellence") {
-        cell.fill = {
-          type: "pattern",
-          pattern: "solid",
-          fgColor: { argb: "FFEDE9FE" },
-        };
-        cell.font = { color: { argb: "FF6D28D9" }, bold: true };
-      } else if (badge === "Elite") {
-        cell.fill = {
-          type: "pattern",
-          pattern: "solid",
-          fgColor: { argb: "FFE0E7FF" },
-        };
-        cell.font = { color: { argb: "FF3730A3" }, bold: true };
-      } else if (badge === "Gold") {
-        cell.fill = {
-          type: "pattern",
-          pattern: "solid",
-          fgColor: { argb: "FFFEF3C7" },
-        };
-        cell.font = { color: { argb: "FF92400E" }, bold: true };
-      } else if (badge === "Silver") {
-        cell.fill = {
-          type: "pattern",
-          pattern: "solid",
-          fgColor: { argb: "FFF1F5F9" },
-        };
-        cell.font = { color: { argb: "FF475569" }, bold: true };
-      } else {
-        cell.font = { color: { argb: "FF94A3B8" } };
-      }
-    };
-
-    const overallSheet = workbook.addWorksheet("Overall Rankings");
-    overallSheet.columns = [
-      { header: "Rank", key: "rank", width: 10 },
-      { header: "Name", key: "name", width: 28 },
-      { header: "Roll Number", key: "rollNumber", width: 20 },
-      { header: "Branch", key: "branch", width: 15 },
-      ...partHeaders,
-      { header: "Score", key: "score", width: 14 },
-      { header: "Badge", key: "badge", width: 16 },
-      { header: "Time (min)", key: "timeMin", width: 16 },
-    ];
-
-    const oHeader = overallSheet.getRow(1);
-    oHeader.height = 28;
-    oHeader.fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: { argb: "FF1E293B" },
-    };
-    oHeader.font = {
-      name: "Calibri",
-      size: 11,
-      bold: true,
-      color: { argb: "FFFFFFFF" },
-    };
-    oHeader.alignment = { vertical: "middle", horizontal: "center" };
-
-    let prevOverallRank = 1;
-    studentData.forEach((s, idx) => {
-      let rank = idx + 1;
-      if (idx > 0) {
-        const prev = studentData[idx - 1];
-        if (s.score === prev.score && s.timeMin === prev.timeMin) {
-          rank = prevOverallRank;
-        } else {
-          prevOverallRank = rank;
-        }
-      }
-
-      const partFields: Record<string, number | string> = {};
-      if (multiParts) {
-        for (const p of multiParts) {
-          const match = s.partScores.find((ps) => ps.partId === p.id);
-          partFields[`part_${p.id}`] = match ? match.score : "-";
-        }
-      }
-
-      const r = overallSheet.addRow({
-        rank,
-        name: s.name,
-        rollNumber: s.rollNumber,
-        branch: s.branch,
-        ...partFields,
-        score: s.score,
-        badge: s.badge,
-        timeMin: s.timeMin,
-      });
-      r.height = 22;
-      r.getCell("rank").alignment = { vertical: "middle", horizontal: "center" };
-      r.getCell("name").alignment = { vertical: "middle", horizontal: "left" };
-      r.getCell("rollNumber").alignment = { vertical: "middle", horizontal: "center" };
-      r.getCell("branch").alignment = { vertical: "middle", horizontal: "center" };
-      for (const ph of partHeaders) {
-        r.getCell(ph.key).alignment = { vertical: "middle", horizontal: "center" };
-      }
-      r.getCell("score").alignment = { vertical: "middle", horizontal: "center" };
-      r.getCell("timeMin").alignment = { vertical: "middle", horizontal: "center" };
-      applyBadgeStyle(r.getCell("badge"), s.badge);
-      r.eachCell((cell) => {
-        cell.border = cellBorder;
-      });
-    });
-    overallSheet.views = [{ state: "frozen", ySplit: 1 }];
-
-    const branchMap = new Map<string, typeof studentData>();
-    for (const s of studentData) {
+    const branchMap = new Map<string, ReportStudentRow[]>();
+    for (const s of students) {
       const b = s.branch || "OTHER";
       const list = branchMap.get(b) || [];
       list.push(s);
@@ -791,81 +667,16 @@ export async function buildExternalAssessmentExcelReport(params: {
 
     for (const branch of Array.from(branchMap.keys()).sort()) {
       const branchStudents = branchMap.get(branch)!;
-      const sheetName = `${branch} Rankings`
+      const sheetName = `${branch} Report`
         .replace(/[\\/?*[\]:]/g, "_")
         .slice(0, 31);
       const branchSheet = workbook.addWorksheet(sheetName);
-      branchSheet.columns = [
-        { header: "Rank", key: "rank", width: 10 },
-        { header: "Name", key: "name", width: 28 },
-        { header: "Roll Number", key: "rollNumber", width: 20 },
-        ...partHeaders,
-        { header: "Score", key: "score", width: 14 },
-        { header: "Badge", key: "badge", width: 16 },
-        { header: "Time (min)", key: "timeMin", width: 16 },
-      ];
-
-      const bHeader = branchSheet.getRow(1);
-      bHeader.height = 28;
-      bHeader.fill = {
-        type: "pattern",
-        pattern: "solid",
-        fgColor: { argb: "FF2563EB" },
-      };
-      bHeader.font = {
-        name: "Calibri",
-        size: 11,
-        bold: true,
-        color: { argb: "FFFFFFFF" },
-      };
-      bHeader.alignment = { vertical: "middle", horizontal: "center" };
-
-      let prevBranchRank = 1;
-      branchStudents.forEach((s, idx) => {
-        let rank = idx + 1;
-        if (idx > 0) {
-          const prev = branchStudents[idx - 1];
-          if (s.score === prev.score && s.timeMin === prev.timeMin) {
-            rank = prevBranchRank;
-          } else {
-            prevBranchRank = rank;
-          }
-        } else {
-          prevBranchRank = 1;
-        }
-
-        const partFields: Record<string, number | string> = {};
-        if (multiParts) {
-          for (const p of multiParts) {
-            const match = s.partScores.find((ps) => ps.partId === p.id);
-            partFields[`part_${p.id}`] = match ? match.score : "-";
-          }
-        }
-
-        const r = branchSheet.addRow({
-          rank,
-          name: s.name,
-          rollNumber: s.rollNumber,
-          ...partFields,
-          score: s.score,
-          badge: s.badge,
-          timeMin: s.timeMin,
-        });
-        r.height = 22;
-        r.getCell("rank").alignment = { vertical: "middle", horizontal: "center" };
-        r.getCell("name").alignment = { vertical: "middle", horizontal: "left" };
-        r.getCell("rollNumber").alignment = { vertical: "middle", horizontal: "center" };
-        for (const ph of partHeaders) {
-          r.getCell(ph.key).alignment = { vertical: "middle", horizontal: "center" };
-        }
-        r.getCell("score").alignment = { vertical: "middle", horizontal: "center" };
-        r.getCell("timeMin").alignment = { vertical: "middle", horizontal: "center" };
-        applyBadgeStyle(r.getCell("badge"), s.badge);
-        r.eachCell((cell) => {
-          cell.border = cellBorder;
-        });
-      });
-      branchSheet.views = [{ state: "frozen", ySplit: 1 }];
+      populateExternalExcelSheet(
+        branchSheet,
+        parts,
+        branchStudents,
+        "FF2563EB",
+      );
     }
 
     const buffer = await workbook.xlsx.writeBuffer();

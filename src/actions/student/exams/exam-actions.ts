@@ -22,6 +22,7 @@ import {
   type CodingAssessmentPart,
   computePartTotalMarks,
   getMultiPartStrategyParts,
+  isExternalBestOfOnePart,
   roundMarks,
 } from "@/lib/coding-parts";
 import {
@@ -329,7 +330,10 @@ export async function initializeExamSession(
     let assignedParts: AssignedExamPart[] | null = null;
 
     if (multiParts && multiParts.length > 0) {
-      const generated = await generateMultiPartExamQuestions(multiParts);
+      const generated = await generateMultiPartExamQuestions(
+        multiParts,
+        examData.assessmentType === "external_assessment",
+      );
       assignedParts = generated.assignedParts;
       questionIds = generated.questionIds;
     } else {
@@ -514,6 +518,7 @@ export async function generateExamQuestions(
 
 export async function generateMultiPartExamQuestions(
   parts: CodingAssessmentPart[],
+  isExternalAssessment = false,
 ): Promise<{
   assignedParts: AssignedExamPart[];
   questionIds: string[];
@@ -578,7 +583,14 @@ export async function generateMultiPartExamQuestions(
     }
 
     const partMarks = computePartTotalMarks(part);
-    const perQuestion = partMarks / requestedIds.length;
+    const partIndex = parts.indexOf(part);
+    const perQuestion = isExternalBestOfOnePart(
+      part,
+      partIndex,
+      isExternalAssessment,
+    )
+      ? partMarks
+      : partMarks / requestedIds.length;
 
     drawnByPartId.set(part.id, {
       partId: part.id,
@@ -703,7 +715,14 @@ export async function generateMultiPartExamQuestions(
     }
 
     const partMarks = computePartTotalMarks(part);
-    const perQuestion = partMarks / rows.length;
+    const partIndex = parts.indexOf(part);
+    const perQuestion = isExternalBestOfOnePart(
+      part,
+      partIndex,
+      isExternalAssessment,
+    )
+      ? partMarks
+      : partMarks / rows.length;
 
     drawnByPartId.set(part.id, {
       partId: part.id,

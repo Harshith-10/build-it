@@ -319,6 +319,10 @@ export async function submitQuestion(
             assignment.assignedParts!,
             questionScores,
             passedQuestionIds,
+            {
+              isExternalAssessment:
+                assignment.exam.assessmentType === "external_assessment",
+            },
           )
         : calculateGradingScore({
             strategy: gradingStrategy,
