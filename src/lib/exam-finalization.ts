@@ -22,7 +22,12 @@ import {
 export async function finalizeExpiredExamAssignments(
   examId: string,
   now: Date = new Date(),
+  userIds?: string[],
 ): Promise<number> {
+  if (userIds && userIds.length === 0) {
+    return 0;
+  }
+
   try {
     const exam = await db.query.exams.findFirst({
       where: eq(exams.id, examId),
@@ -48,6 +53,7 @@ export async function finalizeExpiredExamAssignments(
         and(
           eq(examAssignments.examId, examId),
           eq(examAssignments.status, "in_progress"),
+          userIds ? inArray(examAssignments.userId, userIds) : undefined,
         ),
       );
 

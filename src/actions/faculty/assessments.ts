@@ -444,7 +444,11 @@ export async function getAssessmentSubmissions(params: {
     }
   }
 
-  await finalizeExpiredExamAssignments(params.assessmentId);
+  await finalizeExpiredExamAssignments(
+    params.assessmentId,
+    new Date(),
+    studentUserIds,
+  );
 
   const assignmentsList = await db.query.examAssignments.findMany({
     where: and(
