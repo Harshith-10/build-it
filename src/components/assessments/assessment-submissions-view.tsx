@@ -1,11 +1,14 @@
 "use client";
 
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  ChevronsUpDown,
   Download,
   GraduationCap,
   Loader2,
@@ -36,6 +39,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -56,6 +66,72 @@ import {
 export type SubmissionRow = Awaited<
   ReturnType<typeof getAssessmentSubmissions>
 >[number];
+
+type SortField =
+  | "name"
+  | "username"
+  | "status"
+  | "score"
+  | "malpractice"
+  | "attempted";
+
+type SortDirection = "asc" | "desc";
+
+function SortableColumnHeader({
+  title,
+  field,
+  activeField,
+  direction,
+  onSort,
+}: {
+  title: string;
+  field: SortField;
+  activeField: SortField | null;
+  direction: SortDirection;
+  onSort: (field: SortField | null, direction: SortDirection) => void;
+}) {
+  const currentSort = activeField === field ? direction : null;
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="data-[state=open]:bg-accent -ml-2 h-8 px-2 text-xs font-medium"
+        >
+          <span>{title}</span>
+          {currentSort === "desc" ? (
+            <ArrowDown className="h-3.5 w-3.5" />
+          ) : currentSort === "asc" ? (
+            <ArrowUp className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronsUpDown className="h-3.5 w-3.5" />
+          )}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        <DropdownMenuItem onClick={() => onSort(field, "asc")}>
+          <ArrowUp className="h-3.5 w-3.5" />
+          Asc
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onSort(field, "desc")}>
+          <ArrowDown className="h-3.5 w-3.5" />
+          Desc
+        </DropdownMenuItem>
+        {currentSort && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => onSort(null, "desc")}>
+              <ChevronsUpDown className="h-3.5 w-3.5" />
+              Reset
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 interface AssessmentSubmissionsViewProps {
   assessmentId: string;
@@ -86,6 +162,8 @@ export function AssessmentSubmissionsView({
   const [subSearchQuery, setSubSearchQuery] = useState("");
   const [subPage, setSubPage] = useState(1);
   const [subPageSize, setSubPageSize] = useState(10);
+  const [sortField, setSortField] = useState<SortField | null>(null);
+  const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [deleteSubTargetId, setDeleteSubTargetId] = useState<string | null>(
     null,
   );
@@ -129,12 +207,66 @@ export function AssessmentSubmissionsView({
     );
   }, [submissionsList, subSearchQuery]);
 
-  const totalSubmissions = filteredSubmissions.length;
+  const sortedSubmissions = useMemo(() => {
+    if (!sortField) return filteredSubmissions;
+    const multiplier = sortDirection === "asc" ? 1 : -1;
+
+    return [...filteredSubmissions].sort((a, b) => {
+      switch (sortField) {
+        case "name":
+          return (
+            (a.user?.name || "").localeCompare(b.user?.name || "", undefined, {
+              sensitivity: "base",
+            }) * multiplier
+          );
+        case "username":
+          return (
+            (a.user?.username || "").localeCompare(
+              b.user?.username || "",
+              undefined,
+              { numeric: true, sensitivity: "base" },
+            ) * multiplier
+          );
+        case "status":
+          return (
+            (a.status || "").localeCompare(b.status || "", undefined, {
+              sensitivity: "base",
+            }) * multiplier
+          );
+        case "score":
+          return ((a.score ?? 0) - (b.score ?? 0)) * multiplier;
+        case "malpractice":
+          return (
+            ((a.malpracticeCount ?? 0) - (b.malpracticeCount ?? 0)) * multiplier
+          );
+        case "attempted": {
+          const aTime = a.completedAt || a.createdAt
+            ? new Date(a.completedAt || a.createdAt).getTime()
+            : 0;
+          const bTime = b.completedAt || b.createdAt
+            ? new Date(b.completedAt || b.createdAt).getTime()
+            : 0;
+          return (aTime - bTime) * multiplier;
+        }
+      }
+    });
+  }, [filteredSubmissions, sortField, sortDirection]);
+
+  const handleSort = useCallback(
+    (field: SortField | null, direction: SortDirection) => {
+      setSortField(field);
+      setSortDirection(direction);
+      setSubPage(1);
+    },
+    [],
+  );
+
+  const totalSubmissions = sortedSubmissions.length;
   const totalPages = Math.max(1, Math.ceil(totalSubmissions / subPageSize));
   const paginatedSubmissions = useMemo(() => {
     const start = (subPage - 1) * subPageSize;
-    return filteredSubmissions.slice(start, start + subPageSize);
-  }, [filteredSubmissions, subPage, subPageSize]);
+    return sortedSubmissions.slice(start, start + subPageSize);
+  }, [sortedSubmissions, subPage, subPageSize]);
 
   async function handleDeleteSubmission() {
     if (!deleteSubTargetId) return;
@@ -213,7 +345,7 @@ export function AssessmentSubmissionsView({
       return str;
     };
 
-    const rows = filteredSubmissions.map((s, i) => [
+    const rows = sortedSubmissions.map((s, i) => [
       i + 1,
       s.user?.name ?? "Unknown",
       s.user?.username ?? "-",
@@ -343,12 +475,60 @@ export function AssessmentSubmissionsView({
           <TableHeader className="sticky top-0 z-10 bg-muted/80 backdrop-blur-xs">
             <TableRow>
               <TableHead className="w-12 text-center text-xs">#</TableHead>
-              <TableHead className="text-xs">Student</TableHead>
-              <TableHead className="text-xs">Username</TableHead>
-              <TableHead className="text-xs">Status</TableHead>
-              <TableHead className="text-xs">Score</TableHead>
-              <TableHead className="text-xs">Malpractice</TableHead>
-              <TableHead className="text-xs">Attempted</TableHead>
+              <TableHead className="text-xs">
+                <SortableColumnHeader
+                  title="Student"
+                  field="name"
+                  activeField={sortField}
+                  direction={sortDirection}
+                  onSort={handleSort}
+                />
+              </TableHead>
+              <TableHead className="text-xs">
+                <SortableColumnHeader
+                  title="Username"
+                  field="username"
+                  activeField={sortField}
+                  direction={sortDirection}
+                  onSort={handleSort}
+                />
+              </TableHead>
+              <TableHead className="text-xs">
+                <SortableColumnHeader
+                  title="Status"
+                  field="status"
+                  activeField={sortField}
+                  direction={sortDirection}
+                  onSort={handleSort}
+                />
+              </TableHead>
+              <TableHead className="text-xs">
+                <SortableColumnHeader
+                  title="Score"
+                  field="score"
+                  activeField={sortField}
+                  direction={sortDirection}
+                  onSort={handleSort}
+                />
+              </TableHead>
+              <TableHead className="text-xs">
+                <SortableColumnHeader
+                  title="Malpractice"
+                  field="malpractice"
+                  activeField={sortField}
+                  direction={sortDirection}
+                  onSort={handleSort}
+                />
+              </TableHead>
+              <TableHead className="text-xs">
+                <SortableColumnHeader
+                  title="Attempted"
+                  field="attempted"
+                  activeField={sortField}
+                  direction={sortDirection}
+                  onSort={handleSort}
+                />
+              </TableHead>
               <TableHead className="text-right text-xs pr-4">
                 Actions
               </TableHead>
