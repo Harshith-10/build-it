@@ -17,7 +17,10 @@ import {
   mcqQuestions,
 } from "@/db/schema/mcq";
 import { auth } from "@/lib/auth";
-import type { ExamTimingSnapshot } from "@/lib/exam";
+import {
+  type ExamTimingSnapshot,
+  getLatestEffectiveEndTime,
+} from "@/lib/exam";
 import {
   buildAssignedMcqSlots,
   buildMcqTimingSnapshot,
@@ -149,6 +152,18 @@ export async function getStudentMcqExams() {
     const status = deriveMcqExamStatus(effectiveStart, effectiveEnd, now);
 
     const attempt = attemptMap.get(exam.id);
+    const windowEndTime = getLatestEffectiveEndTime(
+      exam.endTime,
+      exam.groups.map((g) => g.endTime),
+    );
+    const isAttemptExpired =
+      attempt?.status === "in_progress" &&
+      getExpiredMcqAttemptCompletedAt({
+        startedAt: attempt.startedAt,
+        durationMinutes: exam.durationMinutes,
+        windowEndTime,
+        now,
+      }) !== null;
     const attendance = attendanceMap.get(exam.id);
     const attendanceLocked =
       exam.attendancePosted && Boolean(attendance && !attendance.present);
@@ -167,7 +182,9 @@ export async function getStudentMcqExams() {
       effectiveEnd,
       computedStatus: status,
       sectionNames: exam.groups.map((g) => g.group.name),
-      attemptStatus: attempt?.status ?? "not_started",
+      attemptStatus: isAttemptExpired
+        ? "completed"
+        : (attempt?.status ?? "not_started"),
       score: attempt?.score ?? null,
       isTerminated: attempt?.isTerminated ?? false,
       attendanceLocked,

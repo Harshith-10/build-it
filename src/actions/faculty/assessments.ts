@@ -28,6 +28,7 @@ import {
   getFacultyAuthorizedGroupIds,
 } from "@/lib/external-attendance";
 import { buildExternalAssessmentCdcReportData } from "@/lib/external-reports";
+import { finalizeExpiredExamAssignments } from "@/lib/exam-finalization";
 import { getActiveSessionUserIds } from "@/lib/session-utils";
 
 export async function getFacultyAssessments() {
@@ -442,6 +443,12 @@ export async function getAssessmentSubmissions(params: {
       }
     }
   }
+
+  await finalizeExpiredExamAssignments(
+    params.assessmentId,
+    new Date(),
+    studentUserIds,
+  );
 
   const assignmentsList = await db.query.examAssignments.findMany({
     where: and(
