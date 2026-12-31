@@ -21,7 +21,11 @@ import {
   getAttendancePostedScopesFromConfig,
   getMultiPartStrategyParts,
 } from "@/lib/coding-parts";
-import { getExamQuestionCount } from "@/lib/exam";
+import {
+  getExamQuestionCount,
+  getExpiredAssignmentCompletedAt,
+  getLatestEffectiveEndTime,
+} from "@/lib/exam";
 import { isStudentIndividuallyAssigned } from "@/lib/external-attendance";
 
 export async function getStudentAssessments() {
@@ -157,6 +161,18 @@ export async function getStudentAssessments() {
       else status = "ended";
 
       const assignment = assignmentMap.get(assessment.id);
+      const fallbackEndTime = getLatestEffectiveEndTime(
+        assessment.endTime,
+        assessment.groups.map((g) => g.endTime),
+      );
+      const isAttemptExpired =
+        assignment?.status === "in_progress" &&
+        getExpiredAssignmentCompletedAt({
+          startedAt: assignment.startedAt,
+          durationMinutes: assessment.durationMinutes,
+          fallbackEndTime,
+          now,
+        }) !== null;
 
       let attendanceBlockedReason:
         | "not_posted"
@@ -218,7 +234,9 @@ export async function getStudentAssessments() {
         endTime: effectiveEnd,
         status,
         slotGroupName,
-        attemptStatus: assignment?.status || "not_started",
+        attemptStatus: isAttemptExpired
+          ? "completed"
+          : assignment?.status || "not_started",
         score: assignment?.score ?? null,
         attendanceBlockedReason,
       };
