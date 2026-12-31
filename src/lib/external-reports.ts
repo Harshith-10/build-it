@@ -43,6 +43,12 @@ function toRomanNumeral(value: number | string | null | undefined): string {
   return Number.isFinite(n) && romans[n] ? romans[n] : "";
 }
 
+function ceilMarks(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  // Normalize floating-point noise (e.g. 10.000000000000002 -> 10) before ceiling.
+  return Math.ceil(roundMarks(value));
+}
+
 function extractWeekNumber(
   title: string,
   description?: string | null,
@@ -290,7 +296,7 @@ async function resolveExternalReportRows(params: {
     let totalScore = 0;
 
     if (assignment) {
-      totalScore = roundMarks(assignment.score ?? 0);
+      totalScore = ceilMarks(assignment.score ?? 0);
       if (parts.length > 0) {
         if (
           Array.isArray(assignment.assignedParts) &&
@@ -307,9 +313,10 @@ async function resolveExternalReportRows(params: {
               partScores.find((ps) => ps.partId === meta.id) ?? partScores[idx];
             const rawScores = matched?.questionScores ?? [];
             for (let qIdx = 0; qIdx < meta.questionCount; qIdx++) {
-              questionScores.push(rawScores[qIdx] ?? 0);
+              questionScores.push(ceilMarks(rawScores[qIdx] ?? 0));
             }
           }
+          totalScore = questionScores.reduce((sum, s) => sum + s, 0);
         } else {
           questionScores = new Array(totalScoreCols).fill(0);
           questionScores[0] = totalScore;
