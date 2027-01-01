@@ -30,6 +30,7 @@ interface ExamResultsViewProps {
   };
   assignment: {
     score: number | null;
+    isTerminated?: boolean;
     assignedQuestionIds: unknown;
     assignedParts?: unknown;
     startedAt: Date | null;
@@ -125,12 +126,14 @@ export async function ExamResultsView({
   const partBreakdowns = assignedPartsList
     ? calculateMultiPartScoreBreakdown(
         assignedPartsList,
-        assignment.submissions.map((s) => ({
-          questionId: s.questionId,
-          testCasesPassed: s.testCasesPassed ?? null,
-          totalTestCases: s.totalTestCases ?? null,
-          verdict: s.verdict ?? null,
-        })),
+        assignment.isTerminated
+          ? []
+          : assignment.submissions.map((s) => ({
+              questionId: s.questionId,
+              testCasesPassed: s.testCasesPassed ?? null,
+              totalTestCases: s.totalTestCases ?? null,
+              verdict: s.verdict ?? null,
+            })),
         {
           isExternalAssessment: exam.assessmentType === "external_assessment",
         },
