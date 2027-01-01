@@ -227,9 +227,13 @@ async function resolveExternalReportRows(params: {
     allAssignments.map((a) => [a.userId, a]),
   );
 
-  const scopedAssignmentIds = filteredUsers
-    .map((u) => assignmentByUserId.get(u.id)?.id)
-    .filter((id): id is string => Boolean(id));
+  const scopedAssignmentIds: string[] = [];
+  for (const u of filteredUsers) {
+    const a = assignmentByUserId.get(u.id);
+    if (a && !a.isTerminated) {
+      scopedAssignmentIds.push(a.id);
+    }
+  }
 
   const submissionsByAssignment = new Map<
     string,
@@ -296,30 +300,38 @@ async function resolveExternalReportRows(params: {
     let totalScore = 0;
 
     if (assignment) {
-      totalScore = ceilMarks(assignment.score ?? 0);
-      if (parts.length > 0) {
-        if (
-          Array.isArray(assignment.assignedParts) &&
-          assignment.assignedParts.length > 0
-        ) {
-          const partScores = calculateMultiPartQuestionScores(
-            assignment.assignedParts,
-            submissionsByAssignment.get(assignment.id) || [],
-            { isExternalAssessment: true },
-          );
-          for (let idx = 0; idx < parts.length; idx++) {
-            const meta = parts[idx];
-            const matched =
-              partScores.find((ps) => ps.partId === meta.id) ?? partScores[idx];
-            const rawScores = matched?.questionScores ?? [];
-            for (let qIdx = 0; qIdx < meta.questionCount; qIdx++) {
-              questionScores.push(ceilMarks(rawScores[qIdx] ?? 0));
-            }
-          }
-          totalScore = questionScores.reduce((sum, s) => sum + s, 0);
-        } else {
+      if (assignment.isTerminated) {
+        totalScore = 0;
+        if (parts.length > 0) {
           questionScores = new Array(totalScoreCols).fill(0);
-          questionScores[0] = totalScore;
+        }
+      } else {
+        totalScore = ceilMarks(assignment.score ?? 0);
+        if (parts.length > 0) {
+          if (
+            Array.isArray(assignment.assignedParts) &&
+            assignment.assignedParts.length > 0
+          ) {
+            const partScores = calculateMultiPartQuestionScores(
+              assignment.assignedParts,
+              submissionsByAssignment.get(assignment.id) || [],
+              { isExternalAssessment: true },
+            );
+            for (let idx = 0; idx < parts.length; idx++) {
+              const meta = parts[idx];
+              const matched =
+                partScores.find((ps) => ps.partId === meta.id) ??
+                partScores[idx];
+              const rawScores = matched?.questionScores ?? [];
+              for (let qIdx = 0; qIdx < meta.questionCount; qIdx++) {
+                questionScores.push(ceilMarks(rawScores[qIdx] ?? 0));
+              }
+            }
+            totalScore = questionScores.reduce((sum, s) => sum + s, 0);
+          } else {
+            questionScores = new Array(totalScoreCols).fill(0);
+            questionScores[0] = totalScore;
+          }
         }
       }
     }
