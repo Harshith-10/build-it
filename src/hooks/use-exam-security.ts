@@ -31,17 +31,20 @@ interface UseExamSecurityReturn {
 }
 
 const DEBOUNCE_MS = 2500;
+const RESIZE_SETTLE_MS = 250;
 
-function isLinuxClient() {
-  if (typeof navigator === "undefined") {
+function isWindowSplitOrShrunk(): boolean {
+  if (typeof window === "undefined" || typeof window.screen === "undefined") {
     return false;
   }
 
-  const platform =
-    navigator.platform ??
-    navigator.userAgent;
+  const availW = window.screen.availWidth || window.screen.width;
+  const availH = window.screen.availHeight || window.screen.height;
+  if (!availW || !availH) {
+    return false;
+  }
 
-  return /linux/i.test(platform);
+  return window.outerWidth < availW * 0.94 || window.outerHeight < availH * 0.9;
 }
 
 export const useExamSecurity = ({
@@ -73,10 +76,6 @@ export const useExamSecurity = ({
 
   const reportViolation = useCallback(
     async (type: ViolationType, isSevere: boolean, details?: string) => {
-      if (isLinuxClient()) {
-        return;
-      }
-
       const now = Date.now();
       if (now - lastViolationTime.current < DEBOUNCE_MS) {
         return;
@@ -84,10 +83,14 @@ export const useExamSecurity = ({
 
       // Suppress transient blur/fullscreen violations during initial page mount & hydration
       if (
-        (type === "window_blur" || type === "tab_switch" || type === "exited_fullscreen") &&
+        (type === "window_blur" ||
+          type === "tab_switch" ||
+          type === "exited_fullscreen") &&
         Date.now() - mountTime.current < STARTUP_GRACE_PERIOD_MS
       ) {
-        console.log(`[ExamSecurity] Startup grace period active; ignored violation: ${type}`);
+        console.log(
+          `[ExamSecurity] Startup grace period active; ignored violation: ${type}`,
+        );
         return;
       }
 
@@ -149,10 +152,6 @@ export const useExamSecurity = ({
   );
 
   useEffect(() => {
-    if (isLinuxClient()) {
-      return;
-    }
-
     // 1. Prevent Right Click
     const handleContextMenu = (e: MouseEvent) => {
       e.preventDefault();
@@ -224,12 +223,16 @@ export const useExamSecurity = ({
       // Small delay to verify if document really lost focus (vs intra-window focus change)
       setTimeout(() => {
         if (!document.hasFocus()) {
-          reportViolation("window_blur", true, "Exam window lost focus (Alt+Tab or clicked outside)");
+          reportViolation(
+            "window_blur",
+            true,
+            "Exam window lost focus (Alt+Tab or clicked outside)",
+          );
         }
       }, 200);
     };
 
-    // 5. Fullscreen Check
+    // 5. Fullscreen & Split-Screen / Window Resize Check
     const handleFullscreenChange = () => {
       if (!document.fullscreenElement) {
         if (Date.now() - mountTime.current < STARTUP_GRACE_PERIOD_MS) {
@@ -242,6 +245,29 @@ export const useExamSecurity = ({
       }
     };
 
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleWindowResize = () => {
+      if (resizeTimer) {
+        clearTimeout(resizeTimer);
+      }
+
+      resizeTimer = setTimeout(() => {
+        if (Date.now() - mountTime.current < STARTUP_GRACE_PERIOD_MS) {
+          return;
+        }
+        if (
+          expectFullscreen &&
+          (!document.fullscreenElement || isWindowSplitOrShrunk())
+        ) {
+          reportViolation(
+            "exited_fullscreen",
+            true,
+            "Window resized or split-screen detected",
+          );
+        }
+      }, RESIZE_SETTLE_MS);
+    };
+
     // 6. Shortcut Guard: Catch Alt+Tab and Meta/Windows key immediately at root capture phase
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
@@ -250,7 +276,11 @@ export const useExamSecurity = ({
         e.key === "Meta" ||
         e.key === "OS"
       ) {
-        reportViolation("window_blur", true, "Application switch shortcut detected (Alt+Tab / Meta)");
+        reportViolation(
+          "window_blur",
+          true,
+          "Application switch shortcut detected (Alt+Tab / Meta)",
+        );
       }
     };
 
@@ -268,7 +298,8 @@ export const useExamSecurity = ({
         reportViolation(
           vType === "WINDOW_BLUR" ? "window_blur" : "tab_switch",
           true,
-          e.detail?.message || "Focus lost or navigation away detected by ShieldIt",
+          e.detail?.message ||
+            "Focus lost or navigation away detected by ShieldIt",
         );
       }
     };
@@ -304,6 +335,7 @@ export const useExamSecurity = ({
     document.addEventListener("paste", handlePaste, true);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     document.addEventListener("fullscreenchange", handleFullscreenChange);
+    window.addEventListener("resize", handleWindowResize);
     window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("blur", handleWindowBlur);
     window.addEventListener("message", handleShieldItMessage);
@@ -312,20 +344,27 @@ export const useExamSecurity = ({
       handleShieldItViolation as EventListener,
     );
 
-    // Initial Fullscreen enforcement check
-    if (!document.fullscreenElement && expectFullscreen) {
+    // Initial Fullscreen / Split-Screen enforcement check
+    if (
+      expectFullscreen &&
+      (!document.fullscreenElement || isWindowSplitOrShrunk())
+    ) {
       // Don't auto-violation on mount, just set state to blocking so UI shows "Enter Fullscreen"
       setViolationState("severe_blocking");
     }
 
     // Cleanup
     return () => {
+      if (resizeTimer) {
+        clearTimeout(resizeTimer);
+      }
       document.removeEventListener("contextmenu", handleContextMenu);
       document.removeEventListener("copy", handleCopy);
       document.removeEventListener("cut", handleCut);
       document.removeEventListener("paste", handlePaste, true);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       document.removeEventListener("fullscreenchange", handleFullscreenChange);
+      window.removeEventListener("resize", handleWindowResize);
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("blur", handleWindowBlur);
       window.removeEventListener("message", handleShieldItMessage);
@@ -340,6 +379,10 @@ export const useExamSecurity = ({
     try {
       if (!document.fullscreenElement) {
         await document.documentElement.requestFullscreen();
+      }
+      if (!document.fullscreenElement) {
+        toast.error("Could not enter fullscreen. Please try again.");
+        return;
       }
       setViolationState("idle");
       setViolationType(null);
