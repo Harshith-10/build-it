@@ -4,11 +4,12 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  ExternalLink,
   RotateCw,
   ShieldAlert,
 } from "lucide-react";
 import { useQueryState } from "nuqs";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   checkExamAttendanceStatus,
@@ -26,7 +27,10 @@ import {
 } from "@/components/ui/resizable";
 import type { AssignedExamPart } from "@/lib/coding-parts";
 import type { ExamTimingSnapshot } from "@/lib/exam";
-import { useShieldIt } from "@/lib/shieldit/shieldit-client";
+import {
+  SHIELDIT_CHROME_STORE_URL,
+  useShieldIt,
+} from "@/lib/shieldit/shieldit-client";
 import { useExamStore } from "@/stores/exam-store";
 
 import { CodePlayground } from "./code-playground";
@@ -116,6 +120,25 @@ export function IDEShell({
 
   const [isCheckingExtension, setIsCheckingExtension] = useState(false);
   const [copiedExtensionsUrl, setCopiedExtensionsUrl] = useState(false);
+  const wasInstalledRef = useRef(false);
+  const fallbackOverlayRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isShieldItRequired) {
+      return;
+    }
+
+    if (isInstalled === true) {
+      wasInstalledRef.current = true;
+      return;
+    }
+
+    // If student landed on /session on a new PC without ShieldIt installed yet,
+    // send them to onboarding to install/verify without accruing malpractice strikes.
+    if (isInstalled === false && !wasInstalledRef.current && examId) {
+      window.location.replace(`/exams/${examId}/onboarding`);
+    }
+  }, [isShieldItRequired, isInstalled, examId]);
 
   const handleManualRecheck = async () => {
     setIsCheckingExtension(true);
@@ -154,7 +177,7 @@ export function IDEShell({
       } catch {}
     }
 
-    // 2. Universal textarea fallback (works on HTTP, IP addresses, unfocused tabs)
+    // 2. Universal textarea fallback (works on HTTP, IP addresses, unfocused tabs, and inside modal overlays)
     if (!copied && typeof document !== "undefined") {
       try {
         const textArea = document.createElement("textarea");
@@ -162,12 +185,16 @@ export function IDEShell({
         textArea.style.position = "fixed";
         textArea.style.left = "-9999px";
         textArea.style.top = "-9999px";
+        textArea.style.userSelect = "text";
+        textArea.style.setProperty("-webkit-user-select", "text");
         textArea.setAttribute("readonly", "");
-        document.body.appendChild(textArea);
+        const host = fallbackOverlayRef.current ?? document.body;
+        host.appendChild(textArea);
         textArea.focus();
         textArea.select();
+        textArea.setSelectionRange(0, textToCopy.length);
         copied = document.execCommand("copy");
-        document.body.removeChild(textArea);
+        host.removeChild(textArea);
       } catch {}
     }
 
@@ -348,7 +375,10 @@ export function IDEShell({
 
         {/* Anti-Malpractice Lockout: Freezes exam immediately if ShieldIt is turned off */}
         {isShieldItRequired && isInstalled === false && (
-          <div className="fixed inset-0 z-[999999] flex flex-col items-center justify-center bg-background/95 backdrop-blur-md p-6 text-center animate-in fade-in duration-200">
+          <div
+            ref={fallbackOverlayRef}
+            className="fixed inset-0 z-[999999] pointer-events-auto flex flex-col items-center justify-center bg-background/95 backdrop-blur-md p-6 text-center animate-in fade-in duration-200"
+          >
             <div className="flex h-20 w-20 items-center justify-center rounded-full bg-destructive/10 text-destructive mb-6 ring-8 ring-destructive/20 animate-pulse">
               <ShieldAlert className="h-10 w-10" />
             </div>
@@ -388,6 +418,22 @@ export function IDEShell({
               <Button
                 type="button"
                 variant="outline"
+                className="gap-2 border-blue-500/40 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 font-medium"
+                asChild
+              >
+                <a
+                  href={SHIELDIT_CHROME_STORE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  Open in Chrome Web Store
+                </a>
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
                 className="gap-2 border-destructive/30 hover:bg-destructive/10 text-foreground font-medium"
                 onClick={handleCopyExtensionsUrl}
               >
@@ -407,7 +453,8 @@ export function IDEShell({
                 <code className="bg-muted px-1.5 py-0.5 rounded font-mono select-all">
                   chrome://extensions
                 </code>{" "}
-                and toggle <strong>ShieldIt</strong> back ON.
+                and toggle <strong>ShieldIt</strong> back ON, or reinstall from
+                the Chrome Web Store.
               </p>
               <p className="text-emerald-500 font-medium">
                 ⚡ Auto-resumes immediately once ShieldIt is enabled — no page
