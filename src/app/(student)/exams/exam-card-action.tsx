@@ -124,7 +124,7 @@ export function ExamCardAction({
         className="w-full group bg-blue-600 hover:bg-blue-700 text-white"
         asChild
       >
-        <Link href={`/exams/${examId}/session`}>
+        <Link href={`/exams/${examId}/onboarding`}>
           Resume Session
           <ArrowRight className="ml-2 h-4 w-4 transition-transform group-hover:translate-x-1" />
         </Link>
