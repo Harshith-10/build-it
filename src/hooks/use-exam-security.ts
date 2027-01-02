@@ -44,9 +44,7 @@ function isWindowSplitOrShrunk(): boolean {
     return false;
   }
 
-  return (
-    window.outerWidth < availW * 0.88 || window.outerHeight < availH * 0.85
-  );
+  return window.outerWidth < availW * 0.94 || window.outerHeight < availH * 0.9;
 }
 
 export const useExamSecurity = ({

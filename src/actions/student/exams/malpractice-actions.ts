@@ -1,6 +1,6 @@
 "use server";
 
-import { eq } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { db } from "@/db";
@@ -40,87 +40,136 @@ export async function recordMalpractice(
       };
     }
 
-    // 1. Fetch Assignment
-    const assignment = await db.query.examAssignments.findFirst({
-      where: eq(examAssignments.id, assignmentId),
-    });
+    const txOutcome = await db.transaction(async (tx) => {
+      // 1. Fetch Assignment
+      const assignment = await tx.query.examAssignments.findFirst({
+        where: eq(examAssignments.id, assignmentId),
+      });
 
-    if (!assignment) {
-      return {
-        success: false,
-        terminated: false,
-        warningsLeft: 0,
-        error: "Assignment not found",
-      };
-    }
+      if (!assignment) {
+        return {
+          result: {
+            success: false,
+            terminated: false,
+            warningsLeft: 0,
+            error: "Assignment not found",
+          } satisfies MalpracticeResult,
+        };
+      }
 
-    if (assignment.userId !== session.user.id) {
-      return {
-        success: false,
-        terminated: false,
-        warningsLeft: 0,
-        error: "Unauthorized access to assignment",
-      };
-    }
+      if (assignment.userId !== session.user.id) {
+        return {
+          result: {
+            success: false,
+            terminated: false,
+            warningsLeft: 0,
+            error: "Unauthorized access to assignment",
+          } satisfies MalpracticeResult,
+        };
+      }
 
-    if (assignment.status === "completed" || assignment.isTerminated) {
-      // Already done, no op
-      return { success: true, terminated: true, warningsLeft: 0 };
-    }
+      if (assignment.status === "completed" || assignment.isTerminated) {
+        return {
+          result: {
+            success: true,
+            terminated: true,
+            warningsLeft: 0,
+          } satisfies MalpracticeResult,
+        };
+      }
 
-    // 2. Log Event
-    await db.insert(malpracticeEvents).values({
-      assignmentId,
-      type,
-      details,
-    });
+      // 2. Non-severe event: log and return without incrementing strike count
+      if (!isSevere) {
+        await tx.insert(malpracticeEvents).values({
+          assignmentId,
+          type,
+          details,
+        });
 
-    // If not severe, we just log and return success without incrementing count
-    if (!isSevere) {
-      return {
-        success: true,
-        terminated: false,
-        warningsLeft: MAX_MALPRACTICE_LIMIT - assignment.malpracticeCount,
-      };
-    }
+        return {
+          result: {
+            success: true,
+            terminated: false,
+            warningsLeft: Math.max(
+              0,
+              MAX_MALPRACTICE_LIMIT - assignment.malpracticeCount,
+            ),
+          } satisfies MalpracticeResult,
+        };
+      }
 
-    // 3. Increment Count
-    const newCount = assignment.malpracticeCount + 1;
-    await db
-      .update(examAssignments)
-      .set({ malpracticeCount: newCount })
-      .where(eq(examAssignments.id, assignmentId));
-
-    // 4. Check Limit
-    if (newCount >= MAX_MALPRACTICE_LIMIT) {
-      // TERMINATE
-      await db
+      // 3. Atomically increment strike count under row lock (prevents lost updates)
+      const [updated] = await tx
         .update(examAssignments)
         .set({
-          status: "completed",
-          score: 0, // Absolute 0 as requested
-          isTerminated: true,
-          completedAt: new Date(),
+          malpracticeCount: sql`${examAssignments.malpracticeCount} + 1`,
         })
-        .where(eq(examAssignments.id, assignmentId));
+        .where(
+          and(
+            eq(examAssignments.id, assignmentId),
+            ne(examAssignments.status, "completed"),
+            eq(examAssignments.isTerminated, false),
+          ),
+        )
+        .returning({
+          malpracticeCount: examAssignments.malpracticeCount,
+          examId: examAssignments.examId,
+        });
 
-      revalidatePath(`/exams/${assignment.examId}`);
+      if (!updated) {
+        return {
+          result: {
+            success: true,
+            terminated: true,
+            warningsLeft: 0,
+          } satisfies MalpracticeResult,
+        };
+      }
+
+      await tx.insert(malpracticeEvents).values({
+        assignmentId,
+        type,
+        details,
+      });
+
+      // 4. Check Limit & Terminate within same transaction
+      if (updated.malpracticeCount >= MAX_MALPRACTICE_LIMIT) {
+        await tx
+          .update(examAssignments)
+          .set({
+            status: "completed",
+            score: 0, // Absolute 0 as requested
+            isTerminated: true,
+            completedAt: new Date(),
+          })
+          .where(eq(examAssignments.id, assignmentId));
+
+        return {
+          examId: updated.examId,
+          result: {
+            success: true,
+            terminated: true,
+            warningsLeft: 0,
+            redirectPath: `/exams/${updated.examId}/results`,
+          } satisfies MalpracticeResult,
+        };
+      }
 
       return {
-        success: true,
-        terminated: true,
-        warningsLeft: 0,
-        redirectPath: `/exams/${assignment.examId}/results`,
+        examId: updated.examId,
+        result: {
+          success: true,
+          terminated: false,
+          warningsLeft: MAX_MALPRACTICE_LIMIT - updated.malpracticeCount,
+        } satisfies MalpracticeResult,
       };
+    });
+
+    if (txOutcome.examId) {
+      revalidatePath(`/exams/${txOutcome.examId}`);
     }
 
-    revalidatePath(`/exams/${assignment.examId}`);
-
-    return {
-      success: true,
-      terminated: false,
-      warningsLeft: MAX_MALPRACTICE_LIMIT - newCount,
-    };
+    return txOutcome.result;
   } catch (error) {
     console.error("Malpractice recording error:", error);
     return {
